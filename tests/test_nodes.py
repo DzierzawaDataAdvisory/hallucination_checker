@@ -1,0 +1,240 @@
+"""Tests for the deterministic graph nodes (routing, skip, classify, aggregate)."""
+from __future__ import annotations
+
+import pytest
+
+import graph.nodes as nodes
+from graph.nodes import (
+    aggregate_results,
+    classify_result,
+    route_decision,
+    skip_node,
+)
+from graph.state import Pending, Reference, VerificationResult
+
+
+# ---------------------------------------------------------------------------
+# route_decision
+# ---------------------------------------------------------------------------
+
+def test_route_returns_doi_when_doi_present():
+    state = {
+        "current_index": 0,
+        "raw_references": [Reference(raw_text="...", doi="10.1/x")],
+    }
+    assert route_decision(state) == "doi"
+
+
+def test_route_returns_url_when_url_present_no_doi():
+    state = {
+        "current_index": 0,
+        "raw_references": [Reference(raw_text="...", url="https://example.com")],
+    }
+    assert route_decision(state) == "url"
+
+
+def test_route_doi_takes_precedence_over_url():
+    state = {
+        "current_index": 0,
+        "raw_references": [Reference(
+            raw_text="...", doi="10.1/x", url="https://example.com")],
+    }
+    assert route_decision(state) == "doi"
+
+
+def test_route_returns_title_when_only_title_present():
+    state = {
+        "current_index": 0,
+        "raw_references": [Reference(raw_text="...", title="A book")],
+    }
+    assert route_decision(state) == "title"
+
+
+def test_route_url_takes_precedence_over_title():
+    state = {
+        "current_index": 0,
+        "raw_references": [Reference(
+            raw_text="...", url="https://example.com", title="A book")],
+    }
+    assert route_decision(state) == "url"
+
+
+def test_route_returns_skip_when_no_searchable_fields():
+    state = {
+        "current_index": 0,
+        "raw_references": [Reference(raw_text="orphan citation text")],
+    }
+    assert route_decision(state) == "skip"
+
+
+def test_route_returns_done_when_index_past_end():
+    state = {"current_index": 1, "raw_references": [Reference(raw_text="...")]}
+    assert route_decision(state) == "done"
+
+
+def test_route_returns_done_for_empty_references():
+    state = {"current_index": 0, "raw_references": []}
+    assert route_decision(state) == "done"
+
+
+# ---------------------------------------------------------------------------
+# skip_node
+# ---------------------------------------------------------------------------
+
+def test_skip_node_used_for_orphan_refs_with_no_searchable_fields():
+    """After title-search workflow landed, skip_node is reached only for refs
+    with no DOI, no URL, and no title — nothing the APIs can search for."""
+    ref = Reference(raw_text="orphan citation text with no fields")
+    state = {"current_index": 0, "raw_references": [ref]}
+    out = skip_node(state)
+    assert len(out["results"]) == 1
+    result = out["results"][0]
+    assert result.status == "skipped"
+    assert result.workflow_used == "none"
+    assert out["current_index"] == 1
+    assert out["pending"] is None
+    assert "Keine durchsuchbaren Felder" in result.reasoning
+
+
+# ---------------------------------------------------------------------------
+# aggregate_results
+# ---------------------------------------------------------------------------
+
+def test_aggregate_counts_each_status():
+    def _r(status):
+        return VerificationResult(
+            reference=Reference(raw_text=""),
+            status=status,
+            confidence=0.5,
+            workflow_used="doi",
+        )
+
+    state = {
+        "results": [
+            _r("verified"), _r("verified"), _r("verified"),
+            _r("mismatch"),
+            _r("not_found"), _r("not_found"),
+            _r("skipped"),
+        ],
+    }
+    out = aggregate_results(state)
+    summary = out["summary"]
+    assert summary["total"] == 7
+    assert summary["verified"] == 3
+    assert summary["mismatch"] == 1
+    assert summary["not_found"] == 2
+    assert summary["skipped"] == 1
+
+
+def test_aggregate_handles_empty_results():
+    out = aggregate_results({"results": []})
+    assert out["summary"]["total"] == 0
+
+
+# ---------------------------------------------------------------------------
+# classify_result
+# ---------------------------------------------------------------------------
+
+async def test_classify_no_metadata_skips_llm(monkeypatch):
+    """When no metadata was found, no LLM call is made and status is not_found."""
+    called = []
+
+    async def boom(*args, **kwargs):
+        called.append(True)
+        raise AssertionError("LLM should not be called when metadata is None")
+
+    monkeypatch.setattr(nodes, "llm_json_call", boom)
+
+    ref = Reference(raw_text="...", doi="10.1/x")
+    state = {
+        "current_index": 0,
+        "raw_references": [ref],
+        "pending": Pending(
+            workflow="doi",
+            found_metadata=None,
+            discrepancies=["DOI nicht auffindbar."],
+            confidence=0.0,
+        ),
+    }
+    out = await classify_result(state)
+
+    assert called == []
+    result = out["results"][0]
+    assert result.status == "not_found"
+    assert result.workflow_used == "doi"
+    assert "nicht auffindbar" in result.reasoning
+    assert out["current_index"] == 1
+    assert out["pending"] is None
+
+
+async def test_classify_with_metadata_calls_llm_and_uses_result(monkeypatch):
+    """With metadata present, the LLM verdict drives status and reasoning."""
+    async def fake_llm(system, user, schema, max_retries=None):
+        return schema(status="verified", final_confidence=0.95, reasoning="passt")
+
+    monkeypatch.setattr(nodes, "llm_json_call", fake_llm)
+
+    ref = Reference(raw_text="...", doi="10.1/x", title="X", year=2020)
+    state = {
+        "current_index": 0,
+        "raw_references": [ref],
+        "pending": Pending(
+            workflow="doi",
+            found_metadata={"title": "X", "year": 2020},
+            discrepancies=[],
+            confidence=1.0,
+        ),
+    }
+    out = await classify_result(state)
+    result = out["results"][0]
+    assert result.status == "verified"
+    assert result.confidence == 0.95
+    assert result.reasoning == "passt"
+    assert result.workflow_used == "doi"
+    assert out["current_index"] == 1
+
+
+async def test_classify_handles_llm_failure_gracefully(monkeypatch):
+    from graph.llm import LLMJSONError
+
+    async def boom(*args, **kwargs):
+        raise LLMJSONError("kein valides JSON")
+
+    monkeypatch.setattr(nodes, "llm_json_call", boom)
+
+    ref = Reference(raw_text="...", doi="10.1/x")
+    state = {
+        "current_index": 0,
+        "raw_references": [ref],
+        "pending": Pending(
+            workflow="doi",
+            found_metadata={"title": "X"},
+            discrepancies=[],
+            confidence=1.0,
+        ),
+    }
+    out = await classify_result(state)
+    result = out["results"][0]
+    assert result.status == "skipped"
+    assert "LLM-Klassifikation fehlgeschlagen" in result.reasoning
+
+
+async def test_classify_clamps_invalid_status_to_mismatch(monkeypatch):
+    async def fake_llm(system, user, schema, max_retries=None):
+        return schema(status="something-else", final_confidence=0.7, reasoning="...")
+
+    monkeypatch.setattr(nodes, "llm_json_call", fake_llm)
+
+    ref = Reference(raw_text="...", doi="10.1/x")
+    state = {
+        "current_index": 0,
+        "raw_references": [ref],
+        "pending": Pending(
+            workflow="doi",
+            found_metadata={"title": "X"},
+            discrepancies=[],
+            confidence=1.0,
+        ),
+    }
+    out = await classify_result(state)
+    assert out["results"][0].status == "mismatch"

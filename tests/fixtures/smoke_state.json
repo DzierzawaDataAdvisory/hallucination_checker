@@ -1,0 +1,421 @@
+{
+  "docx_path": "C:\\Users\\fabia\\Documents\\Forschung\\Haluzinations_Checker\\tests\\fixtures\\sample_thesis.docx",
+  "literature_text": "Vaswani, A., Shazeer, N., Parmar, N., Uszkoreit, J., Jones, L., Gomez, A. N., Kaiser, L., & Polosukhin, I. (2017). Attention Is All You Need. Advances in Neural Information Processing Systems, 30.\nHe, K., Zhang, X., Ren, S., & Sun, J. (2016). Deep Residual Learning for Image Recognition. Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR), 770–778. doi:10.1109/CVPR.2016.90\nLeCun, Y., Bengio, Y., & Hinton, G. (2015). Deep learning. Nature, 521(7553), 436–444. https://doi.org/10.1038/nature14539\nChen, T., Kornblith, S., Norouzi, M., & Hinton, G. (2020). A Simple Framework for Contrastive Learning of Visual Representations. https://arxiv.org/abs/2002.05709\nGoodfellow, I., Bengio, Y., & Courville, A. (2016). Deep Learning. MIT Press.\nMitchell, T. M. (1997). Machine Learning. McGraw-Hill.\nDoe, J. (2099). Eine vollständig erfundene Studie zur Halluzinationsprüfung. Journal of Imaginary Research, 1(1), 1–10. doi:10.99999/fake.invented.2099",
+  "raw_references": [
+    {
+      "raw_text": "Vaswani, A., Shazeer, N., Parmar, N., Uszkoreit, J., Jones, L., Gomez, A. N., Kaiser, L., & Polosukhin, I. (2017). Attention Is All You Need. Advances in Neural Information Processing Systems, 30.",
+      "authors": [
+        "Vaswani, A.",
+        "Shazeer, N.",
+        "Parmar, N.",
+        "Uszkoreit, J.",
+        "Jones, L.",
+        "Gomez, A. N.",
+        "Kaiser, L.",
+        "Polosukhin, I."
+      ],
+      "title": "Attention Is All You Need",
+      "year": 2017,
+      "doi": null,
+      "url": null,
+      "journal": "Advances in Neural Information Processing Systems",
+      "volume": null,
+      "pages": null,
+      "publisher": null,
+      "isbn": null,
+      "ref_type": "conference"
+    },
+    {
+      "raw_text": "He, K., Zhang, X., Ren, S., & Sun, J. (2016). Deep Residual Learning for Image Recognition. Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR), 770–778. doi:10.1109/CVPR.2016.90",
+      "authors": [
+        "He, K.",
+        "Zhang, X.",
+        "Ren, S.",
+        "Sun, J."
+      ],
+      "title": "Deep Residual Learning for Image Recognition",
+      "year": 2016,
+      "doi": "10.1109/CVPR.2016.90",
+      "url": null,
+      "journal": "Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR)",
+      "volume": null,
+      "pages": "770–778",
+      "publisher": null,
+      "isbn": null,
+      "ref_type": "conference"
+    },
+    {
+      "raw_text": "LeCun, Y., Bengio, Y., & Hinton, G. (2015). Deep learning. Nature, 521(7553), 436–444. https://doi.org/10.1038/nature14539",
+      "authors": [
+        "LeCun, Y.",
+        "Bengio, Y.",
+        "Hinton, G."
+      ],
+      "title": "Deep learning",
+      "year": 2015,
+      "doi": "10.1038/nature14539",
+      "url": "https://doi.org/10.1038/nature14539",
+      "journal": "Nature",
+      "volume": "521",
+      "pages": "436–444",
+      "publisher": null,
+      "isbn": null,
+      "ref_type": "article"
+    },
+    {
+      "raw_text": "Chen, T., Kornblith, S., Norouzi, M., & Hinton, G. (2020). A Simple Framework for Contrastive Learning of Visual Representations. https://arxiv.org/abs/2002.05709",
+      "authors": [
+        "Chen, T.",
+        "Kornblith, S.",
+        "Norouzi, M.",
+        "Hinton, G."
+      ],
+      "title": "A Simple Framework for Contrastive Learning of Visual Representations",
+      "year": 2020,
+      "doi": null,
+      "url": "https://arxiv.org/abs/2002.05709",
+      "journal": null,
+      "volume": null,
+      "pages": null,
+      "publisher": null,
+      "isbn": null,
+      "ref_type": "website"
+    },
+    {
+      "raw_text": "Goodfellow, I., Bengio, Y., & Courville, A. (2016). Deep Learning. MIT Press.",
+      "authors": [
+        "Goodfellow, I.",
+        "Bengio, Y.",
+        "Courville, A."
+      ],
+      "title": "Deep Learning",
+      "year": 2016,
+      "doi": null,
+      "url": null,
+      "journal": null,
+      "volume": null,
+      "pages": null,
+      "publisher": "MIT Press",
+      "isbn": null,
+      "ref_type": "book"
+    },
+    {
+      "raw_text": "Mitchell, T. M. (1997). Machine Learning. McGraw-Hill.",
+      "authors": [
+        "Mitchell, T. M."
+      ],
+      "title": "Machine Learning",
+      "year": 1997,
+      "doi": null,
+      "url": null,
+      "journal": null,
+      "volume": null,
+      "pages": null,
+      "publisher": "McGraw-Hill",
+      "isbn": null,
+      "ref_type": "book"
+    },
+    {
+      "raw_text": "Doe, J. (2099). Eine vollständig erfundene Studie zur Halluzinationsprüfung. Journal of Imaginary Research, 1(1), 1–10. doi:10.99999/fake.invented.2099",
+      "authors": [
+        "Doe, J."
+      ],
+      "title": "Eine vollständig erfundene Studie zur Halluzinationsprüfung",
+      "year": 2099,
+      "doi": "10.99999/fake.invented.2099",
+      "url": null,
+      "journal": "Journal of Imaginary Research",
+      "volume": "1",
+      "pages": "1–10",
+      "publisher": null,
+      "isbn": null,
+      "ref_type": "article"
+    }
+  ],
+  "results": [
+    {
+      "reference": {
+        "raw_text": "Vaswani, A., Shazeer, N., Parmar, N., Uszkoreit, J., Jones, L., Gomez, A. N., Kaiser, L., & Polosukhin, I. (2017). Attention Is All You Need. Advances in Neural Information Processing Systems, 30.",
+        "authors": [
+          "Vaswani, A.",
+          "Shazeer, N.",
+          "Parmar, N.",
+          "Uszkoreit, J.",
+          "Jones, L.",
+          "Gomez, A. N.",
+          "Kaiser, L.",
+          "Polosukhin, I."
+        ],
+        "title": "Attention Is All You Need",
+        "year": 2017,
+        "doi": null,
+        "url": null,
+        "journal": "Advances in Neural Information Processing Systems",
+        "volume": null,
+        "pages": null,
+        "publisher": null,
+        "isbn": null,
+        "ref_type": "conference"
+      },
+      "status": "verified",
+      "confidence": 1.0,
+      "workflow_used": "title_search",
+      "found_metadata": {
+        "title": "Attention is All you Need",
+        "authors": [
+          "Ashish Vaswani",
+          "Noam Shazeer",
+          "Niki Parmar",
+          "Jakob Uszkoreit",
+          "Llion Jones",
+          "Aidan N. Gomez",
+          "Lukasz Kaiser",
+          "I. Polosukhin"
+        ],
+        "year": 2017,
+        "doi": null,
+        "container_title": "Neural Information Processing Systems",
+        "publisher": null,
+        "url": "https://www.semanticscholar.org/paper/204e3073870fae3d05bcbc2f6a8e263d9b72e776",
+        "type": null,
+        "_source": "semantic_scholar"
+      },
+      "discrepancies": [],
+      "reasoning": "Alle wesentlichen Felder (Autoren, Titel, Jahr und Quelle) stimmen inhaltlich überein, auch wenn die Formatierung (z.B. Initialen vs. vollständige Namen) abweicht."
+    },
+    {
+      "reference": {
+        "raw_text": "He, K., Zhang, X., Ren, S., & Sun, J. (2016). Deep Residual Learning for Image Recognition. Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR), 770–778. doi:10.1109/CVPR.2016.90",
+        "authors": [
+          "He, K.",
+          "Zhang, X.",
+          "Ren, S.",
+          "Sun, J."
+        ],
+        "title": "Deep Residual Learning for Image Recognition",
+        "year": 2016,
+        "doi": "10.1109/CVPR.2016.90",
+        "url": null,
+        "journal": "Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR)",
+        "volume": null,
+        "pages": "770–778",
+        "publisher": null,
+        "isbn": null,
+        "ref_type": "conference"
+      },
+      "status": "verified",
+      "confidence": 1.0,
+      "workflow_used": "doi",
+      "found_metadata": {
+        "title": "Deep Residual Learning for Image Recognition",
+        "container_title": "2016 IEEE Conference on Computer Vision and Pattern Recognition (CVPR)",
+        "authors": [
+          "He, Kaiming",
+          "Zhang, Xiangyu",
+          "Ren, Shaoqing",
+          "Sun, Jian"
+        ],
+        "year": 2016,
+        "doi": "10.1109/cvpr.2016.90",
+        "publisher": "IEEE",
+        "volume": null,
+        "issue": null,
+        "page": "770-778",
+        "type": "proceedings-article"
+      },
+      "discrepancies": [],
+      "reasoning": "Alle wesentlichen Felder wie Titel, Jahr, DOI und Veröffentlichungsort stimmen überein; die Abweichungen betreffen lediglich die Ausformung der Autorennamen (Initialen vs. vollständige Namen)."
+    },
+    {
+      "reference": {
+        "raw_text": "LeCun, Y., Bengio, Y., & Hinton, G. (2015). Deep learning. Nature, 521(7553), 436–444. https://doi.org/10.1038/nature14539",
+        "authors": [
+          "LeCun, Y.",
+          "Bengio, Y.",
+          "Hinton, G."
+        ],
+        "title": "Deep learning",
+        "year": 2015,
+        "doi": "10.1038/nature14539",
+        "url": "https://doi.org/10.1038/nature14539",
+        "journal": "Nature",
+        "volume": "521",
+        "pages": "436–444",
+        "publisher": null,
+        "isbn": null,
+        "ref_type": "article"
+      },
+      "status": "verified",
+      "confidence": 1.0,
+      "workflow_used": "doi",
+      "found_metadata": {
+        "title": "Deep learning",
+        "container_title": "Nature",
+        "authors": [
+          "LeCun, Yann",
+          "Bengio, Yoshua",
+          "Hinton, Geoffrey"
+        ],
+        "year": 2015,
+        "doi": "10.1038/nature14539",
+        "publisher": "Springer Science and Business Media LLC",
+        "volume": "521",
+        "issue": "7553",
+        "page": "436-444",
+        "type": "journal-article"
+      },
+      "discrepancies": [],
+      "reasoning": "Alle wesentlichen Felder wie Titel, Autoren, Jahr und DOI stimmen überein, auch wenn die Autorennamen im API-Eintrag ausgeschrieben sind."
+    },
+    {
+      "reference": {
+        "raw_text": "Chen, T., Kornblith, S., Norouzi, M., & Hinton, G. (2020). A Simple Framework for Contrastive Learning of Visual Representations. https://arxiv.org/abs/2002.05709",
+        "authors": [
+          "Chen, T.",
+          "Kornblith, S.",
+          "Norouzi, M.",
+          "Hinton, G."
+        ],
+        "title": "A Simple Framework for Contrastive Learning of Visual Representations",
+        "year": 2020,
+        "doi": null,
+        "url": "https://arxiv.org/abs/2002.05709",
+        "journal": null,
+        "volume": null,
+        "pages": null,
+        "publisher": null,
+        "isbn": null,
+        "ref_type": "website"
+      },
+      "status": "verified",
+      "confidence": 0.98,
+      "workflow_used": "url",
+      "found_metadata": {
+        "title": "A Simple Framework for Contrastive Learning of Visual Representations",
+        "authors": [
+          "Chen, Ting",
+          "Kornblith, Simon",
+          "Norouzi, Mohammad",
+          "Hinton, Geoffrey"
+        ],
+        "year": 2020,
+        "publisher": null,
+        "container_title": "arXiv.org",
+        "doi": null,
+        "type": null,
+        "url": "https://arxiv.org/abs/2002.05709v3",
+        "_source": "url_workflow"
+      },
+      "discrepancies": [],
+      "reasoning": "Der Titel, das Jahr und die Autoren sind inhaltlich identisch, auch wenn die Autorennamen im API-Eintrag ausgeschrieben sind."
+    },
+    {
+      "reference": {
+        "raw_text": "Goodfellow, I., Bengio, Y., & Courville, A. (2016). Deep Learning. MIT Press.",
+        "authors": [
+          "Goodfellow, I.",
+          "Bengio, Y.",
+          "Courville, A."
+        ],
+        "title": "Deep Learning",
+        "year": 2016,
+        "doi": null,
+        "url": null,
+        "journal": null,
+        "volume": null,
+        "pages": null,
+        "publisher": "MIT Press",
+        "isbn": null,
+        "ref_type": "book"
+      },
+      "status": "mismatch",
+      "confidence": 0.95,
+      "workflow_used": "title_search",
+      "found_metadata": {
+        "title": "Deep learning",
+        "authors": [
+          "Yann LeCun",
+          "Yoshua Bengio",
+          "Geoffrey E. Hinton"
+        ],
+        "year": 2015,
+        "doi": "10.1038/nature14539",
+        "container_title": "Nature",
+        "publisher": "Nature Portfolio",
+        "url": "https://openalex.org/W2919115771",
+        "type": "review",
+        "_source": "openalex"
+      },
+      "discrepancies": [
+        "Die Autoren stimmen nicht überein (Goodfellow, Courville vs LeCun, Hinton).",
+        "Das Jahr ist leicht abweichend (2016 vs 2015)."
+      ],
+      "reasoning": "Die Autoren und der Publikationskontext (Buch vs. Fachzeitschrift) stimmen signifikant nicht überein."
+    },
+    {
+      "reference": {
+        "raw_text": "Mitchell, T. M. (1997). Machine Learning. McGraw-Hill.",
+        "authors": [
+          "Mitchell, T. M."
+        ],
+        "title": "Machine Learning",
+        "year": 1997,
+        "doi": null,
+        "url": null,
+        "journal": null,
+        "volume": null,
+        "pages": null,
+        "publisher": "McGraw-Hill",
+        "isbn": null,
+        "ref_type": "book"
+      },
+      "status": "not_found",
+      "confidence": 0.0,
+      "workflow_used": "title_search",
+      "found_metadata": null,
+      "discrepancies": [
+        "Der Autor (Mitchell, T. M.) ist in keinem der Treffer enthalten.",
+        "Das Jahr (1997) stimmt mit keinem der Treffer überein.",
+        "Obwohl die Themen ähnlich sind, gibt es keine Übereinstimmung bei Autor, Jahr oder spezifischem Titel.",
+        "Kein Treffer mit Konfidenz ≥ 0.75."
+      ],
+      "reasoning": "Der Autor (Mitchell, T. M.) ist in keinem der Treffer enthalten."
+    },
+    {
+      "reference": {
+        "raw_text": "Doe, J. (2099). Eine vollständig erfundene Studie zur Halluzinationsprüfung. Journal of Imaginary Research, 1(1), 1–10. doi:10.99999/fake.invented.2099",
+        "authors": [
+          "Doe, J."
+        ],
+        "title": "Eine vollständig erfundene Studie zur Halluzinationsprüfung",
+        "year": 2099,
+        "doi": "10.99999/fake.invented.2099",
+        "url": null,
+        "journal": "Journal of Imaginary Research",
+        "volume": "1",
+        "pages": "1–10",
+        "publisher": null,
+        "isbn": null,
+        "ref_type": "article"
+      },
+      "status": "not_found",
+      "confidence": 0.0,
+      "workflow_used": "doi",
+      "found_metadata": null,
+      "discrepancies": [
+        "DOI 10.99999/fake.invented.2099 bei CrossRef nicht auffindbar."
+      ],
+      "reasoning": "DOI 10.99999/fake.invented.2099 bei CrossRef nicht auffindbar."
+    }
+  ],
+  "errors": [],
+  "current_index": 7,
+  "pending": null,
+  "summary": {
+    "total": 7,
+    "verified": 4,
+    "mismatch": 1,
+    "not_found": 2,
+    "skipped": 0
+  }
+}

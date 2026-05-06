@@ -1,0 +1,196 @@
+"""FastAPI app: upload a .docx, run the verification graph, show the report."""
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+from contextlib import asynccontextmanager
+from typing import Any
+
+import aiosqlite
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
+import config
+from graph.graph import build_graph
+from services.docx_parser import LiteratureSectionNotFound
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    os.makedirs(config.UPLOAD_DIR, exist_ok=True)
+    conn = await aiosqlite.connect(config.CHECKPOINT_DB_PATH)
+    saver = AsyncSqliteSaver(conn)
+    await saver.setup()
+    app.state.graph = build_graph().compile(checkpointer=saver)
+    app.state.jobs = {}
+    try:
+        yield
+    finally:
+        await conn.close()
+
+
+app = FastAPI(lifespan=lifespan, title="Referenzprüfer")
+app.mount("/static", StaticFiles(directory="static"), name="static")
+templates = Jinja2Templates(directory="templates")
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index(request: Request):
+    return templates.TemplateResponse(request, "index.html")
+
+
+@app.post("/verify")
+async def verify(request: Request, file: UploadFile = File(...)):
+    if not (file.filename or "").lower().endswith(".docx"):
+        return templates.TemplateResponse(
+            request,
+            "index.html",
+            {"error": "Bitte eine .docx-Datei hochladen."},
+            status_code=400,
+        )
+
+    job_id = str(uuid.uuid4())
+    docx_path = os.path.join(config.UPLOAD_DIR, f"{job_id}.docx")
+    with open(docx_path, "wb") as f:
+        f.write(await file.read())
+
+    request.app.state.jobs[job_id] = {
+        "status": "running",
+        "progress": {"current": 0, "total": None},
+        "current_ref": None,
+        "phase": "Vorbereitung…",
+        "phase_node": None,
+        "result": None,
+        "error": None,
+    }
+
+    asyncio.create_task(_run_graph_job(request.app, job_id, docx_path))
+
+    return RedirectResponse(f"/status/{job_id}", status_code=303)
+
+
+@app.get("/status/{job_id}", response_class=HTMLResponse)
+async def status_page(request: Request, job_id: str):
+    job = request.app.state.jobs.get(job_id)
+    if not job:
+        return templates.TemplateResponse(
+            request, "status_lost.html", {"job_id": job_id}, status_code=404
+        )
+    if job["status"] == "done":
+        return RedirectResponse(f"/report/{job_id}", status_code=303)
+    return templates.TemplateResponse(
+        request, "status.html", {"job_id": job_id, "job": job}
+    )
+
+
+@app.get("/status/{job_id}/fragment", response_class=HTMLResponse)
+async def status_fragment(request: Request, job_id: str):
+    job = request.app.state.jobs.get(job_id)
+    if not job:
+        # Return a terminal fragment with no hx-trigger so HTMX stops polling.
+        # 200 (not 404) so HTMX swaps it instead of treating it as an error.
+        return templates.TemplateResponse(
+            request, "status_lost.html", {"job_id": job_id}
+        )
+    if job["status"] == "done":
+        # HX-Redirect tells HTMX to navigate the browser to the report URL.
+        return Response("", headers={"HX-Redirect": f"/report/{job_id}"})
+    return templates.TemplateResponse(
+        request,
+        "status_fragment.html",
+        {"job_id": job_id, "job": job},
+    )
+
+
+@app.get("/report/{job_id}", response_class=HTMLResponse)
+async def report_page(request: Request, job_id: str):
+    job = request.app.state.jobs.get(job_id)
+    if not job:
+        raise HTTPException(404, "Job nicht gefunden.")
+    if job["status"] != "done":
+        raise HTTPException(425, "Bericht noch nicht fertig.")
+    final_state = job["result"] or {}
+    return templates.TemplateResponse(
+        request,
+        "report.html",
+        {
+            "job_id": job_id,
+            "results": final_state.get("results") or [],
+            "summary": final_state.get("summary") or {},
+            "errors": final_state.get("errors") or [],
+        },
+    )
+
+
+# German phase labels per graph node, surfaced in the status UI.
+_NODE_PHASES: dict[str, str] = {
+    "parse_docx": "Dokument wird gelesen…",
+    "extract_references": "Referenzen werden mit LLM extrahiert…",
+    "verification_router": "Nächste Referenz wird ausgewählt…",
+    "workflow_doi": "DOI-Lookup bei CrossRef…",
+    "workflow_url": "URL-Metadaten werden geladen…",
+    "workflow_title": "Titelsuche (Semantic Scholar, OpenAlex, arXiv) + LLM-Auswahl…",
+    "skip_node": "Referenz übersprungen (keine durchsuchbaren Felder)",
+    "classify_result": "Klassifikation läuft (LLM)…",
+    "aggregate_results": "Ergebnisse werden zusammengefasst…",
+}
+
+
+async def _run_graph_job(app: FastAPI, job_id: str, docx_path: str) -> None:
+    """Drive the graph and stream progress into app.state.jobs[job_id]."""
+    jobs = app.state.jobs
+    graph = app.state.graph
+    initial: dict[str, Any] = {
+        "docx_path": docx_path,
+        "literature_text": "",
+        "raw_references": [],
+        "results": [],
+        "errors": [],
+        "current_index": 0,
+        "pending": None,
+    }
+    # recursion_limit must accommodate the per-reference loop:
+    # verification_router → workflow_doi → classify_result → verification_router
+    # is ~4 super-steps per reference, plus prologue/epilogue.
+    cfg = {
+        "configurable": {"thread_id": job_id},
+        "recursion_limit": 2000,
+    }
+    final_state: dict[str, Any] | None = None
+    try:
+        # Dual stream: "values" gives full state snapshots (for progress/current_ref);
+        # "updates" tells us which node just ran (for the phase label).
+        async for kind, payload in graph.astream(
+            initial, config=cfg, stream_mode=["values", "updates"]
+        ):
+            if kind == "values":
+                final_state = payload
+                refs = payload.get("raw_references") or []
+                idx = payload.get("current_index", 0)
+                jobs[job_id]["progress"] = {"current": idx, "total": len(refs)}
+                if refs and idx < len(refs):
+                    ref = refs[idx]
+                    jobs[job_id]["current_ref"] = ref.title or ref.raw_text[:80]
+                else:
+                    jobs[job_id]["current_ref"] = None
+            else:  # "updates" → {node_name: state_diff}
+                for node_name in payload:
+                    jobs[job_id]["phase_node"] = node_name
+                    jobs[job_id]["phase"] = _NODE_PHASES.get(node_name, node_name)
+        jobs[job_id]["status"] = "done"
+        jobs[job_id]["result"] = final_state
+    except LiteratureSectionNotFound as e:
+        jobs[job_id]["status"] = "error"
+        jobs[job_id]["error"] = str(e)
+    except Exception as e:
+        jobs[job_id]["status"] = "error"
+        jobs[job_id]["error"] = f"Unerwarteter Fehler: {type(e).__name__}: {e}"
+    finally:
+        try:
+            os.unlink(docx_path)
+        except OSError:
+            pass

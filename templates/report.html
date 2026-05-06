@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}Bericht · Referenzprüfer{% endblock %}
+{% block content %}
+{% set status_label = {
+    "verified":  ("✓", "verified",  "Verifiziert"),
+    "mismatch":  ("⚠", "mismatch",  "Abweichung"),
+    "not_found": ("✗", "not-found", "Nicht gefunden"),
+    "skipped":   ("–", "skipped",   "Übersprungen"),
+} %}
+
+<section class="summary-card">
+    <h2>Verifikationsbericht</h2>
+    {% if summary %}
+    <ul class="summary-stats">
+        <li><span class="count">{{ summary.total }}</span> geprüft</li>
+        <li class="verified"><span class="count">{{ summary.verified }}</span> verifiziert</li>
+        <li class="mismatch"><span class="count">{{ summary.mismatch }}</span> Abweichungen</li>
+        <li class="not-found"><span class="count">{{ summary.not_found }}</span> nicht gefunden</li>
+        <li class="skipped"><span class="count">{{ summary.skipped }}</span> übersprungen</li>
+    </ul>
+    {% endif %}
+
+    {% if errors %}
+    <details class="errors">
+        <summary>Warnungen während des Laufs ({{ errors|length }})</summary>
+        <ul>
+            {% for e in errors %}<li>{{ e }}</li>{% endfor %}
+        </ul>
+    </details>
+    {% endif %}
+</section>
+
+<section class="results-card">
+    <table class="results-table">
+        <thead>
+            <tr>
+                <th></th>
+                <th>Autor(en)</th>
+                <th>Titel</th>
+                <th>Jahr</th>
+                <th>Workflow</th>
+                <th>Begründung</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for r in results %}
+                {% set sym, css, label = status_label.get(r.status, ("?", "skipped", r.status)) %}
+                <tr class="row-{{ css }}">
+                    <td class="status-cell" title="{{ label }}">{{ sym }}</td>
+                    <td>{{ r.reference.authors | join("; ") or "—" }}</td>
+                    <td>
+                        {% set t = r.reference.title or r.reference.raw_text %}
+                        {{ (t[:120] + "…") if t and t|length > 120 else (t or "—") }}
+                    </td>
+                    <td>{{ r.reference.year or "—" }}</td>
+                    <td>{{ r.workflow_used }}</td>
+                    <td>{{ r.reasoning }}</td>
+                </tr>
+                <tr class="detail-row">
+                    <td colspan="6">
+                        <details>
+                            <summary>Details</summary>
+                            <dl>
+                                <dt>Original-Text</dt><dd><code>{{ r.reference.raw_text }}</code></dd>
+                                <dt>DOI</dt><dd>{{ r.reference.doi or "—" }}</dd>
+                                <dt>URL</dt><dd>{{ r.reference.url or "—" }}</dd>
+                                <dt>Konfidenz</dt><dd>{{ "%.2f"|format(r.confidence) }}</dd>
+                                {% if r.discrepancies %}
+                                <dt>Abweichungen</dt>
+                                <dd><ul>{% for d in r.discrepancies %}<li>{{ d }}</li>{% endfor %}</ul></dd>
+                                {% endif %}
+                                {% if r.found_metadata %}
+                                <dt>Gefundene Metadaten</dt>
+                                <dd><pre>{{ r.found_metadata | tojson(indent=2) }}</pre></dd>
+                                {% endif %}
+                            </dl>
+                        </details>
+                    </td>
+                </tr>
+            {% else %}
+                <tr><td colspan="6" class="empty">Keine Referenzen verarbeitet.</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</section>
+
+<p class="back-link"><a href="/">Neue Datei prüfen</a></p>
+{% endblock %}

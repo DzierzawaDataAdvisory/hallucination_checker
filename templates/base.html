@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Referenzprüfer{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
+    <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+</head>
+<body>
+    <header class="site-header">
+        <a href="/" class="logo">Referenzprüfer</a>
+        <span class="tagline">Akademische Quellenprüfung gegen öffentliche Metadaten-APIs</span>
+    </header>
+    <main>
+        {% block content %}{% endblock %}
+    </main>
+    <footer class="site-footer">
+        Lokal · keine Cloud-LLM · keine API-Keys
+    </footer>
+</body>
+</html>

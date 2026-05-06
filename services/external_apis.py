@@ -1,0 +1,89 @@
+"""HTTP clients for the public metadata APIs. MVP: CrossRef only."""
+from __future__ import annotations
+
+import asyncio
+from typing import Optional
+
+import httpx
+
+import config
+
+
+class ExternalAPIError(RuntimeError):
+    """Transport-level failure talking to a metadata API after all retries."""
+
+
+async def fetch_crossref_metadata(doi: str) -> Optional[dict]:
+    """Returns CrossRef's `message` payload, or None if the DOI is unknown.
+    Raises ExternalAPIError on persistent transport failures.
+    """
+    headers = {
+        "User-Agent": config.USER_AGENT,
+        "Accept": "application/json",
+    }
+    url = config.CROSSREF_API_URL.format(doi=doi.strip())
+
+    async with httpx.AsyncClient(timeout=config.API_TIMEOUT_SECONDS) as client:
+        last_exc: Exception | None = None
+        for attempt in range(config.MAX_API_RETRIES):
+            try:
+                resp = await client.get(url, headers=headers, follow_redirects=True)
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    return payload.get("message") if isinstance(payload, dict) else None
+                if resp.status_code == 404:
+                    return None
+                if 500 <= resp.status_code < 600:
+                    last_exc = ExternalAPIError(f"CrossRef HTTP {resp.status_code}")
+                else:
+                    # 4xx other than 404: treat as not-found, no retry
+                    return None
+            except httpx.RequestError as e:
+                last_exc = e
+            if attempt < config.MAX_API_RETRIES - 1:
+                await asyncio.sleep(0.5 * (attempt + 1))
+        raise ExternalAPIError(
+            f"CrossRef-Abruf fehlgeschlagen nach {config.MAX_API_RETRIES} Versuchen: {last_exc}"
+        )
+
+
+def normalize_crossref(message: dict) -> dict:
+    """Pull the commonly-used fields out of CrossRef's `message` envelope
+    into a flat dict that's easier to compare and to feed to the LLM."""
+    title = message.get("title")
+    if isinstance(title, list) and title:
+        title = title[0]
+    container = message.get("container-title")
+    if isinstance(container, list) and container:
+        container = container[0]
+
+    authors: list[str] = []
+    for a in message.get("author", []) or []:
+        family = (a.get("family") or "").strip()
+        given = (a.get("given") or "").strip()
+        if family and given:
+            authors.append(f"{family}, {given}")
+        elif family:
+            authors.append(family)
+
+    year: Optional[int] = None
+    issued = message.get("issued") or {}
+    parts = issued.get("date-parts") or []
+    if parts and parts[0]:
+        try:
+            year = int(parts[0][0])
+        except (TypeError, ValueError):
+            year = None
+
+    return {
+        "title": title,
+        "container_title": container,
+        "authors": authors,
+        "year": year,
+        "doi": message.get("DOI"),
+        "publisher": message.get("publisher"),
+        "volume": message.get("volume"),
+        "issue": message.get("issue"),
+        "page": message.get("page"),
+        "type": message.get("type"),
+    }

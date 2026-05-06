@@ -1,0 +1,237 @@
+"""LangGraph nodes: parsing, extraction, routing, classification, aggregation."""
+from __future__ import annotations
+
+import json
+
+from pydantic import BaseModel, Field, TypeAdapter
+
+import config
+from graph.llm import LLMJSONError, llm_json_call
+from graph.state import GraphState, Pending, Reference, VerificationResult
+from services.docx_parser import extract_literature_section
+
+
+# ---------------------------------------------------------------------------
+# parse_docx
+# ---------------------------------------------------------------------------
+
+async def parse_docx(state: GraphState) -> dict:
+    text = extract_literature_section(state["docx_path"])
+    return {"literature_text": text}
+
+
+# ---------------------------------------------------------------------------
+# extract_references
+# ---------------------------------------------------------------------------
+
+EXTRACT_SYSTEM_PROMPT = (
+    "Du bist ein präziser Bibliografie-Parser.\n"
+    "Antworte AUSSCHLIESSLICH mit einem JSON-Array.\n"
+    "Kein erklärender Text, keine Markdown-Blöcke, keine Code-Fences.\n"
+    "Erfinde keine Werte: wenn ein Feld nicht klar im Text steht, setze es auf null."
+)
+
+EXTRACT_USER_TEMPLATE = """Extrahiere alle Literaturangaben aus folgendem Text.
+Für jede Angabe erzeuge ein JSON-Objekt mit den Feldern:
+  raw_text, authors (Liste von Strings), title, year (int), doi, url,
+  journal, volume, pages, publisher, isbn, ref_type.
+
+ref_type ist genau einer dieser Werte: "article", "book", "website", "conference", "unknown".
+
+Setze unbekannte Felder auf null. Gib das Ergebnis als JSON-Array zurück.
+
+TEXT:
+{literature_text}"""
+
+
+_REFERENCES_ADAPTER = TypeAdapter(list[Reference])
+
+
+async def extract_references(state: GraphState) -> dict:
+    user = EXTRACT_USER_TEMPLATE.format(literature_text=state["literature_text"])
+    refs = await llm_json_call(EXTRACT_SYSTEM_PROMPT, user, _REFERENCES_ADAPTER)
+    return {"raw_references": refs, "current_index": 0}
+
+
+# ---------------------------------------------------------------------------
+# verification_router (no-op; the conditional edge does the routing)
+# ---------------------------------------------------------------------------
+
+def verification_router_node(state: GraphState) -> dict:
+    return {}
+
+
+def route_decision(state: GraphState) -> str:
+    if state["current_index"] >= len(state["raw_references"]):
+        return "done"
+    ref = state["raw_references"][state["current_index"]]
+    if ref.doi:
+        return "doi"
+    if ref.url:
+        return "url"
+    if ref.title:
+        return "title"
+    return "skip"
+
+
+# ---------------------------------------------------------------------------
+# skip_node — MVP placeholder for refs that would need URL or title workflow
+# ---------------------------------------------------------------------------
+
+def skip_node(state: GraphState) -> dict:
+    """Used for refs the LLM extracted but that lack DOI, URL, *and* title —
+    nothing the metadata APIs can search for."""
+    ref = state["raw_references"][state["current_index"]]
+    result = VerificationResult(
+        reference=ref,
+        status="skipped",
+        confidence=0.0,
+        workflow_used="none",
+        found_metadata=None,
+        discrepancies=[],
+        reasoning="Keine durchsuchbaren Felder (DOI, URL, Titel) — Quelle übersprungen.",
+    )
+    return {
+        "results": [result],
+        "current_index": state["current_index"] + 1,
+        "pending": None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# classify_result
+# ---------------------------------------------------------------------------
+
+class _Classification(BaseModel):
+    status: str
+    final_confidence: float = Field(ge=0.0, le=1.0)
+    reasoning: str
+
+
+CLASSIFY_SYSTEM_PROMPT = (
+    "Du bist ein akademischer Qualitätsprüfer.\n"
+    "Antworte AUSSCHLIESSLICH mit JSON. Kein Markdown, keine Erklärung außerhalb des JSON."
+)
+
+CLASSIFY_USER_TEMPLATE = """Vergleiche die im Dokument angegebene Referenz mit den Metadaten der API.
+
+Referenz laut Dokument (JSON):
+{reference_json}
+
+Gefundene Metadaten (JSON):
+{found_metadata_json}
+
+Vorab-erkannte Abweichungen:
+{discrepancies_list}
+
+Konfidenz der Suche: {confidence}
+
+Klassifiziere das Ergebnis:
+- status: "verified" wenn alle wesentlichen Felder (Autoren, Titel, Jahr, ggf. Zeitschrift) übereinstimmen;
+          "mismatch" wenn Felder klar abweichen;
+          "not_found" wenn die Metadaten keinen sinnvollen Vergleich zulassen.
+- final_confidence: float zwischen 0.0 und 1.0
+- reasoning: ein kurzer Satz auf Deutsch.
+
+Antworte als JSON-Objekt:
+{{ "status": "...", "final_confidence": 0.0, "reasoning": "..." }}"""
+
+
+_VALID_STATUSES = {"verified", "mismatch", "not_found"}
+
+
+async def classify_result(state: GraphState) -> dict:
+    ref = state["raw_references"][state["current_index"]]
+    pending: Pending | None = state.get("pending")
+
+    if pending is None:
+        # Defensive: no workflow ran. Treat as skipped rather than crashing.
+        result = VerificationResult(
+            reference=ref,
+            status="skipped",
+            confidence=0.0,
+            workflow_used="none",
+            found_metadata=None,
+            discrepancies=[],
+            reasoning="Kein Workflow-Ergebnis vorhanden.",
+        )
+        return _advance_with(state, result)
+
+    if pending.found_metadata is None:
+        reasoning = pending.discrepancies[0] if pending.discrepancies else "Keine passenden Metadaten gefunden."
+        result = VerificationResult(
+            reference=ref,
+            status="not_found",
+            confidence=0.0,
+            workflow_used=pending.workflow,
+            found_metadata=None,
+            discrepancies=pending.discrepancies,
+            reasoning=reasoning,
+        )
+        return _advance_with(state, result)
+
+    try:
+        classification = await llm_json_call(
+            CLASSIFY_SYSTEM_PROMPT,
+            CLASSIFY_USER_TEMPLATE.format(
+                reference_json=ref.model_dump_json(),
+                found_metadata_json=json.dumps(pending.found_metadata, ensure_ascii=False),
+                discrepancies_list=json.dumps(pending.discrepancies, ensure_ascii=False),
+                confidence=pending.confidence,
+            ),
+            _Classification,
+        )
+    except LLMJSONError as e:
+        result = VerificationResult(
+            reference=ref,
+            status="skipped",
+            confidence=0.0,
+            workflow_used=pending.workflow,
+            found_metadata=pending.found_metadata,
+            discrepancies=pending.discrepancies,
+            reasoning=f"LLM-Klassifikation fehlgeschlagen: {e}",
+        )
+        return _advance_with(state, result)
+
+    status = classification.status if classification.status in _VALID_STATUSES else "mismatch"
+    confidence = max(0.0, min(1.0, classification.final_confidence))
+    reasoning = classification.reasoning.strip() or "Klassifikation ohne Begründung."
+
+    # For fuzzy workflows, downgrade low-confidence "verified" to not_found.
+    if pending.workflow == "title_search" and confidence < config.FUZZY_MATCH_THRESHOLD:
+        status = "not_found"
+
+    result = VerificationResult(
+        reference=ref,
+        status=status,  # type: ignore[arg-type]
+        confidence=confidence,
+        workflow_used=pending.workflow,
+        found_metadata=pending.found_metadata,
+        discrepancies=pending.discrepancies,
+        reasoning=reasoning,
+    )
+    return _advance_with(state, result)
+
+
+def _advance_with(state: GraphState, result: VerificationResult) -> dict:
+    return {
+        "results": [result],
+        "current_index": state["current_index"] + 1,
+        "pending": None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# aggregate_results
+# ---------------------------------------------------------------------------
+
+def aggregate_results(state: GraphState) -> dict:
+    results = state.get("results") or []
+    summary = {
+        "total": len(results),
+        "verified": sum(1 for r in results if r.status == "verified"),
+        "mismatch": sum(1 for r in results if r.status == "mismatch"),
+        "not_found": sum(1 for r in results if r.status == "not_found"),
+        "skipped": sum(1 for r in results if r.status == "skipped"),
+    }
+    return {"summary": summary}

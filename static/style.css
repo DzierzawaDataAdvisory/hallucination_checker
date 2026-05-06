@@ -1,0 +1,212 @@
+:root {
+    --bg: #f7f7f5;
+    --surface: #ffffff;
+    --border: #e2e2dc;
+    --ink: #1a1a1a;
+    --ink-muted: #555;
+    --accent: #2b4a7a;
+    --verified: #2f7a3d;
+    --mismatch: #b87900;
+    --not-found: #b6342c;
+    --skipped: #888;
+    --row-mismatch-bg: #fff6e3;
+    --row-not-found-bg: #fdecea;
+    --row-skipped-bg: #f3f3f0;
+    --error-bg: #fdecea;
+    --error-border: #b6342c;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "Helvetica Neue", Arial, sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    line-height: 1.5;
+}
+
+.site-header {
+    display: flex;
+    align-items: baseline;
+    gap: 1rem;
+    padding: 1rem 1.5rem;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+}
+.site-header .logo {
+    font-weight: 700;
+    text-decoration: none;
+    color: var(--accent);
+    font-size: 1.15rem;
+}
+.site-header .tagline {
+    color: var(--ink-muted);
+    font-size: 0.9rem;
+}
+
+main {
+    max-width: 1100px;
+    margin: 2rem auto;
+    padding: 0 1.5rem;
+}
+
+.site-footer {
+    text-align: center;
+    color: var(--ink-muted);
+    font-size: 0.8rem;
+    padding: 2rem 1rem 3rem;
+}
+
+/* ---- upload ------------------------------------------------------------ */
+.upload-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 2rem;
+    max-width: 720px;
+    margin: 0 auto;
+}
+.upload-card h2 { margin-top: 0; }
+.upload-card .hint { color: var(--ink-muted); }
+
+.upload-form {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    margin-top: 1.5rem;
+}
+.file-drop {
+    display: block;
+    padding: 1.5rem;
+    border: 2px dashed var(--border);
+    border-radius: 6px;
+    text-align: center;
+    cursor: pointer;
+    background: #fafaf7;
+}
+.file-drop input { display: block; margin: 0 auto; }
+.file-drop span { display: block; margin-bottom: 0.75rem; color: var(--ink-muted); }
+.file-drop:hover { border-color: var(--accent); }
+
+button[type="submit"] {
+    padding: 0.7rem 1.2rem;
+    background: var(--accent);
+    color: white;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 1rem;
+    align-self: flex-start;
+}
+button[type="submit"]:hover { background: #1f3a63; }
+
+.meta { margin-top: 2rem; color: var(--ink-muted); }
+.meta summary { cursor: pointer; }
+
+/* ---- status ------------------------------------------------------------ */
+.status-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 2rem;
+    max-width: 720px;
+    margin: 0 auto;
+}
+.progress-block { margin-top: 1.5rem; }
+.progress-text { font-size: 1rem; }
+progress { width: 100%; height: 1rem; }
+.phase-text {
+    margin-top: 0.5rem;
+    font-size: 0.9rem;
+    color: var(--ink-muted);
+}
+.phase-text span { color: var(--ink); }
+
+/* ---- errors / warnings ------------------------------------------------- */
+.error-box {
+    background: var(--error-bg);
+    border-left: 4px solid var(--error-border);
+    padding: 0.75rem 1rem;
+    margin: 1rem 0;
+    color: var(--ink);
+}
+
+/* ---- summary ----------------------------------------------------------- */
+.summary-card, .results-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 1.5rem 2rem;
+    margin-bottom: 1.5rem;
+}
+.summary-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1.5rem;
+    list-style: none;
+    padding: 0;
+    margin: 1rem 0 0;
+}
+.summary-stats li { font-size: 0.95rem; color: var(--ink-muted); }
+.summary-stats .count {
+    font-weight: 700;
+    font-size: 1.5rem;
+    color: var(--ink);
+    margin-right: 0.25rem;
+}
+.summary-stats .verified .count { color: var(--verified); }
+.summary-stats .mismatch .count { color: var(--mismatch); }
+.summary-stats .not-found .count { color: var(--not-found); }
+.summary-stats .skipped .count { color: var(--skipped); }
+
+.errors { margin-top: 1rem; color: var(--ink-muted); }
+
+/* ---- results table ---------------------------------------------------- */
+.results-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+.results-table th, .results-table td {
+    text-align: left;
+    padding: 0.6rem 0.5rem;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+    font-size: 0.92rem;
+}
+.results-table th { font-weight: 600; color: var(--ink-muted); }
+.results-table .status-cell {
+    width: 1.5rem;
+    font-size: 1.2rem;
+    text-align: center;
+}
+.row-verified  .status-cell { color: var(--verified); }
+.row-mismatch  .status-cell { color: var(--mismatch); }
+.row-not-found .status-cell { color: var(--not-found); }
+.row-skipped   .status-cell { color: var(--skipped); }
+
+.row-mismatch  + .detail-row > td { background: var(--row-mismatch-bg); }
+.row-not-found + .detail-row > td { background: var(--row-not-found-bg); }
+.row-skipped   + .detail-row > td { background: var(--row-skipped-bg); }
+.row-mismatch  td:not(.status-cell)  { background: var(--row-mismatch-bg); }
+.row-not-found td:not(.status-cell)  { background: var(--row-not-found-bg); }
+.row-skipped   td:not(.status-cell)  { background: var(--row-skipped-bg); }
+
+.detail-row > td { padding: 0; border-bottom: 1px solid var(--border); }
+.detail-row details { padding: 0.5rem 1rem 1rem; }
+.detail-row summary { cursor: pointer; color: var(--ink-muted); font-size: 0.85rem; padding: 0.4rem 0; }
+.detail-row dl { margin: 0; display: grid; grid-template-columns: 9rem 1fr; gap: 0.4rem 1rem; }
+.detail-row dt { font-weight: 600; color: var(--ink-muted); }
+.detail-row dd { margin: 0; }
+.detail-row code, .detail-row pre {
+    background: #f3f3f0;
+    padding: 0.15rem 0.4rem;
+    border-radius: 3px;
+    font-family: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+    font-size: 0.85rem;
+}
+.detail-row pre { padding: 0.6rem; white-space: pre-wrap; max-height: 20rem; overflow: auto; }
+.empty { text-align: center; color: var(--ink-muted); padding: 2rem; }
+
+.back-link { text-align: center; margin: 2rem 0; }
+.back-link a { color: var(--accent); }

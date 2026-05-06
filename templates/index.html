@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Datei hochladen · Referenzprüfer{% endblock %}
+{% block content %}
+<section class="upload-card">
+    <h2>Abschlussarbeit prüfen</h2>
+    <p class="hint">
+        Lade eine <code>.docx</code>-Datei hoch. Die App extrahiert das Literaturverzeichnis,
+        prüft jede Quelle gegen öffentliche Metadaten-APIs (CrossRef, später Semantic Scholar,
+        OpenAlex, arXiv) und erstellt einen Verifikationsbericht.
+    </p>
+
+    {% if error %}
+    <div class="error-box">{{ error }}</div>
+    {% endif %}
+
+    <form action="/verify" method="post" enctype="multipart/form-data" class="upload-form">
+        <label class="file-drop">
+            <input type="file" name="file" accept=".docx" required>
+            <span>Datei auswählen oder hierhin ziehen (.docx)</span>
+        </label>
+        <button type="submit">Prüfung starten</button>
+    </form>
+
+    <details class="meta">
+        <summary>Hinweise zum aktuellen Stand</summary>
+        <ul>
+            <li>Aktiv: DOI (CrossRef), URL (OpenGraph / JSON-LD / Highwire) und Titelsuche (Semantic Scholar + OpenAlex + arXiv).</li>
+            <li>Quellen ohne DOI, URL und Titel werden als <em>übersprungen</em> markiert.</li>
+            <li>Lokales LLM erforderlich (Ollama oder vLLM, OpenAI-kompatibler Endpoint).</li>
+        </ul>
+    </details>
+</section>
+{% endblock %}

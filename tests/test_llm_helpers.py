@@ -1,0 +1,122 @@
+"""Tests for the LLM JSON helper: fence stripping, payload extraction, retries."""
+from __future__ import annotations
+
+import pytest
+from pydantic import BaseModel, TypeAdapter
+
+from graph.llm import LLMJSONError, _extract_json_payload, _strip_fences, llm_json_call
+
+
+# ---------------------------------------------------------------------------
+# Fence stripping
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text,expected", [
+    ("{\"a\": 1}", "{\"a\": 1}"),
+    ("```json\n{\"a\": 1}\n```", "{\"a\": 1}"),
+    ("```\n{\"a\": 1}\n```", "{\"a\": 1}"),
+    ("  ```json\n[1, 2, 3]\n```  ", "[1, 2, 3]"),
+])
+def test_strip_fences(text, expected):
+    assert _strip_fences(text) == expected
+
+
+# ---------------------------------------------------------------------------
+# Payload extraction
+# ---------------------------------------------------------------------------
+
+def test_extract_payload_array():
+    text = "[{\"a\": 1}, {\"b\": 2}]"
+    assert _extract_json_payload(text) == "[{\"a\": 1}, {\"b\": 2}]"
+
+
+def test_extract_payload_object():
+    text = "{\"a\": 1}"
+    assert _extract_json_payload(text) == "{\"a\": 1}"
+
+
+def test_extract_payload_with_prose_preamble():
+    text = "Hier ist das JSON: {\"a\": 1}"
+    assert _extract_json_payload(text) == "{\"a\": 1}"
+
+
+def test_extract_payload_with_trailing_prose():
+    text = "{\"a\": 1}\n\nHoffentlich passt das."
+    assert _extract_json_payload(text) == "{\"a\": 1}"
+
+
+def test_extract_payload_strips_fences_and_prose():
+    text = "Sicher! ```json\n[1, 2, 3]\n``` Fertig."
+    # Fence handling kicks in only when text *starts* with ```. The
+    # outermost-bracket fallback should still extract the array.
+    assert _extract_json_payload(text) == "[1, 2, 3]"
+
+
+def test_extract_payload_object_before_array_picks_object():
+    """When both `{` and `[` appear, take whichever comes first."""
+    text = "{\"a\": [1, 2]}"
+    assert _extract_json_payload(text) == "{\"a\": [1, 2]}"
+
+
+# ---------------------------------------------------------------------------
+# llm_json_call: end-to-end with a fake LLM
+# ---------------------------------------------------------------------------
+
+class _Result(BaseModel):
+    status: str
+    confidence: float
+
+
+async def test_first_attempt_succeeds(fake_llm):
+    fake = fake_llm('{"status": "verified", "confidence": 0.9}')
+    result = await llm_json_call("sys", "user", _Result)
+    assert isinstance(result, _Result)
+    assert result.status == "verified"
+    assert result.confidence == 0.9
+    assert len(fake.calls) == 1
+
+
+async def test_retries_on_invalid_json_then_succeeds(fake_llm):
+    fake = fake_llm(
+        "this is not json",
+        '{"status": "verified", "confidence": 0.5}',
+    )
+    result = await llm_json_call("sys", "user", _Result)
+    assert result.status == "verified"
+    assert len(fake.calls) == 2
+    # Retry message should reference the failure.
+    assert any("JSON" in m for m in fake.calls[1])
+
+
+async def test_recovers_from_fenced_response(fake_llm):
+    fake = fake_llm("```json\n{\"status\": \"mismatch\", \"confidence\": 0.1}\n```")
+    result = await llm_json_call("sys", "user", _Result)
+    assert result.status == "mismatch"
+    assert len(fake.calls) == 1
+
+
+async def test_retries_on_schema_violation(fake_llm):
+    """Valid JSON but wrong types must trigger a retry."""
+    fake_llm(
+        '{"status": "verified", "confidence": "high"}',  # confidence not float
+        '{"status": "verified", "confidence": 0.8}',
+    )
+    result = await llm_json_call("sys", "user", _Result)
+    assert result.confidence == 0.8
+
+
+async def test_raises_after_exhausting_retries(fake_llm):
+    fake_llm("nope", "still not json", "junk")
+    with pytest.raises(LLMJSONError):
+        # Default max_retries = 2 → 3 attempts total
+        await llm_json_call("sys", "user", _Result, max_retries=2)
+
+
+async def test_supports_type_adapter_for_lists(fake_llm):
+    """Bibliography extraction needs a list-of-objects schema via TypeAdapter."""
+    adapter = TypeAdapter(list[_Result])
+    fake_llm('[{"status": "a", "confidence": 0.1}, {"status": "b", "confidence": 0.2}]')
+    result = await llm_json_call("sys", "user", adapter)
+    assert len(result) == 2
+    assert result[0].status == "a"
+    assert result[1].confidence == 0.2
