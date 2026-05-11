@@ -1,21 +1,27 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="de" data-theme="corporate">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}Referenzprüfer{% endblock %}</title>
+    <link href="https://cdn.jsdelivr.net/npm/daisyui@4.12.10/dist/full.min.css" rel="stylesheet" type="text/css" />
+    <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
     <script src="https://unpkg.com/htmx.org@1.9.12"></script>
 </head>
-<body>
-    <header class="site-header">
-        <a href="/" class="logo">Referenzprüfer</a>
-        <span class="tagline">Akademische Quellenprüfung gegen öffentliche Metadaten-APIs</span>
+<body class="min-h-screen bg-base-200 text-base-content flex flex-col">
+    <header class="navbar bg-base-100 border-b border-base-300 px-4 sm:px-6">
+        <div class="flex-1 flex items-baseline gap-4">
+            <a href="/" class="text-lg font-bold text-primary">Referenzprüfer</a>
+            <span class="hidden sm:inline text-sm text-slate-500">Akademische Quellenprüfung gegen öffentliche Metadaten-APIs</span>
+        </div>
     </header>
-    <main>
+
+    <main class="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-8">
         {% block content %}{% endblock %}
     </main>
-    <footer class="site-footer">
+
+    <footer class="text-center text-xs text-slate-500 py-6">
         Lokal · keine Cloud-LLM · keine API-Keys
     </footer>
 </body>

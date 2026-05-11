@@ -11,13 +11,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
+import time
 from typing import Any, Optional
 
 import httpx
 from bs4 import BeautifulSoup
 
 import config
+
+
+log = logging.getLogger("referenzpruefer.url")
 
 
 class URLFetchError(RuntimeError):
@@ -65,16 +70,32 @@ async def fetch_url_metadata(url: str) -> Optional[dict]:
         follow_redirects=True,
     ) as client:
         for attempt in range(config.MAX_API_RETRIES):
+            started = time.monotonic()
             try:
                 resp = await client.get(url, headers=headers)
+                elapsed = time.monotonic() - started
+                log.debug(
+                    "GET %s → %d (%.2fs, attempt %d/%d, final_url=%s)",
+                    url, resp.status_code, elapsed,
+                    attempt + 1, config.MAX_API_RETRIES, resp.url,
+                )
                 if resp.status_code == 200:
                     return parse_html_metadata(resp.text, str(resp.url))
                 if 400 <= resp.status_code < 500:
+                    log.info("URL HTTP %d for %s — no retry", resp.status_code, url)
                     return None
                 if 500 <= resp.status_code < 600:
                     last_exc = URLFetchError(f"HTTP {resp.status_code}")
+                    log.warning(
+                        "URL HTTP %d for %s (attempt %d/%d)",
+                        resp.status_code, url, attempt + 1, config.MAX_API_RETRIES,
+                    )
             except httpx.RequestError as e:
                 last_exc = e
+                log.warning(
+                    "URL request error for %s (attempt %d/%d): %s",
+                    url, attempt + 1, config.MAX_API_RETRIES, e,
+                )
             if attempt < config.MAX_API_RETRIES - 1:
                 await asyncio.sleep(0.5 * (attempt + 1))
 

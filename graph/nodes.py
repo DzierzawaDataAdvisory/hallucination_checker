@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 from pydantic import BaseModel, Field, TypeAdapter
 
@@ -11,12 +12,19 @@ from graph.state import GraphState, Pending, Reference, VerificationResult
 from services.docx_parser import extract_literature_section
 
 
+log = logging.getLogger("referenzpruefer.nodes")
+
+
 # ---------------------------------------------------------------------------
 # parse_docx
 # ---------------------------------------------------------------------------
 
 async def parse_docx(state: GraphState) -> dict:
     text = extract_literature_section(state["docx_path"])
+    log.info(
+        "parse_docx: %d chars extracted from %s",
+        len(text), state["docx_path"],
+    )
     return {"literature_text": text}
 
 
@@ -50,6 +58,21 @@ _REFERENCES_ADAPTER = TypeAdapter(list[Reference])
 async def extract_references(state: GraphState) -> dict:
     user = EXTRACT_USER_TEMPLATE.format(literature_text=state["literature_text"])
     refs = await llm_json_call(EXTRACT_SYSTEM_PROMPT, user, _REFERENCES_ADAPTER)
+    by_route = {"doi": 0, "url": 0, "title": 0, "other": 0}
+    for r in refs:
+        if r.doi:
+            by_route["doi"] += 1
+        elif r.url:
+            by_route["url"] += 1
+        elif r.title:
+            by_route["title"] += 1
+        else:
+            by_route["other"] += 1
+    log.info(
+        "extract_references: %d refs → DOI=%d URL=%d Titel=%d übrig=%d",
+        len(refs), by_route["doi"], by_route["url"],
+        by_route["title"], by_route["other"],
+    )
     return {"raw_references": refs, "current_index": 0}
 
 
@@ -81,7 +104,9 @@ def route_decision(state: GraphState) -> str:
 def skip_node(state: GraphState) -> dict:
     """Used for refs the LLM extracted but that lack DOI, URL, *and* title —
     nothing the metadata APIs can search for."""
-    ref = state["raw_references"][state["current_index"]]
+    idx = state["current_index"]
+    ref = state["raw_references"][idx]
+    log.info("ref %d: skip — no searchable fields", idx)
     result = VerificationResult(
         reference=ref,
         status="skipped",
@@ -90,10 +115,14 @@ def skip_node(state: GraphState) -> dict:
         found_metadata=None,
         discrepancies=[],
         reasoning="Keine durchsuchbaren Felder (DOI, URL, Titel) — Quelle übersprungen.",
+        trace=[
+            "Routing: keine durchsuchbaren Felder (DOI, URL, Titel)",
+            "Skip-Node aktiv — keine API-Anfrage, keine LLM-Klassifikation.",
+        ],
     )
     return {
         "results": [result],
-        "current_index": state["current_index"] + 1,
+        "current_index": idx + 1,
         "pending": None,
     }
 
@@ -141,11 +170,13 @@ _VALID_STATUSES = {"verified", "mismatch", "not_found"}
 
 
 async def classify_result(state: GraphState) -> dict:
-    ref = state["raw_references"][state["current_index"]]
+    idx = state["current_index"]
+    ref = state["raw_references"][idx]
     pending: Pending | None = state.get("pending")
 
     if pending is None:
         # Defensive: no workflow ran. Treat as skipped rather than crashing.
+        log.warning("ref %d: classify reached without pending — treating as skipped", idx)
         result = VerificationResult(
             reference=ref,
             status="skipped",
@@ -154,11 +185,18 @@ async def classify_result(state: GraphState) -> dict:
             found_metadata=None,
             discrepancies=[],
             reasoning="Kein Workflow-Ergebnis vorhanden.",
+            trace=["Klassifikator ohne Workflow-Ergebnis aufgerufen — übersprungen."],
         )
         return _advance_with(state, result)
 
+    trace = list(pending.trace)
+
     if pending.found_metadata is None:
         reasoning = pending.discrepancies[0] if pending.discrepancies else "Keine passenden Metadaten gefunden."
+        trace.append(
+            "Klassifikator: keine Metadaten → Status not_found, kein LLM-Call."
+        )
+        log.info("ref %d: classify → not_found (no metadata)", idx)
         result = VerificationResult(
             reference=ref,
             status="not_found",
@@ -167,9 +205,11 @@ async def classify_result(state: GraphState) -> dict:
             found_metadata=None,
             discrepancies=pending.discrepancies,
             reasoning=reasoning,
+            trace=trace,
         )
         return _advance_with(state, result)
 
+    trace.append("Klassifikator: LLM-Vergleich Referenz ↔ Metadaten gestartet.")
     try:
         classification = await llm_json_call(
             CLASSIFY_SYSTEM_PROMPT,
@@ -182,6 +222,8 @@ async def classify_result(state: GraphState) -> dict:
             _Classification,
         )
     except LLMJSONError as e:
+        trace.append(f"LLM-Klassifikation fehlgeschlagen: {e}")
+        log.warning("ref %d: classify LLM failed — %s", idx, e)
         result = VerificationResult(
             reference=ref,
             status="skipped",
@@ -190,16 +232,37 @@ async def classify_result(state: GraphState) -> dict:
             found_metadata=pending.found_metadata,
             discrepancies=pending.discrepancies,
             reasoning=f"LLM-Klassifikation fehlgeschlagen: {e}",
+            trace=trace,
         )
         return _advance_with(state, result)
 
-    status = classification.status if classification.status in _VALID_STATUSES else "mismatch"
+    raw_status = classification.status
+    status = raw_status if raw_status in _VALID_STATUSES else "mismatch"
     confidence = max(0.0, min(1.0, classification.final_confidence))
     reasoning = classification.reasoning.strip() or "Klassifikation ohne Begründung."
 
+    if raw_status != status:
+        trace.append(
+            f"LLM lieferte ungültigen Status {raw_status!r} — auf 'mismatch' gecappt."
+        )
+
+    trace.append(
+        f"LLM-Verdikt: status={raw_status}, Konfidenz={confidence:.2f}."
+    )
+
     # For fuzzy workflows, downgrade low-confidence "verified" to not_found.
     if pending.workflow == "title_search" and confidence < config.FUZZY_MATCH_THRESHOLD:
+        if status != "not_found":
+            trace.append(
+                f"Konfidenz < Schwellenwert ({config.FUZZY_MATCH_THRESHOLD:.2f}) "
+                f"bei Titelsuche → Status auf 'not_found' herabgestuft."
+            )
         status = "not_found"
+
+    log.info(
+        "ref %d: classify → %s (conf=%.2f, workflow=%s)",
+        idx, status, confidence, pending.workflow,
+    )
 
     result = VerificationResult(
         reference=ref,
@@ -209,6 +272,7 @@ async def classify_result(state: GraphState) -> dict:
         found_metadata=pending.found_metadata,
         discrepancies=pending.discrepancies,
         reasoning=reasoning,
+        trace=trace,
     )
     return _advance_with(state, result)
 
@@ -234,4 +298,10 @@ def aggregate_results(state: GraphState) -> dict:
         "not_found": sum(1 for r in results if r.status == "not_found"),
         "skipped": sum(1 for r in results if r.status == "skipped"),
     }
-    return {"summary": summary}
+    log.info("aggregate: %s", summary)
+    return {
+        "summary": summary,
+        # Capture the config used for this run so the report stays reproducible
+        # even if env vars change after the fact.
+        "run_config": config.run_config_snapshot(),
+    }

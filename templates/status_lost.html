@@ -1,10 +1,14 @@
-<div id="progress" class="progress-block">
-    <p class="error-box">
-        Dieser Prüfauftrag ist nicht mehr im Server-Speicher vorhanden.
-        Der Server wurde vermutlich neu gestartet (z.&nbsp;B. durch
-        <code>--reload</code>) oder der Auftrag stammt aus einer früheren Sitzung.
-    </p>
-    <p>Das lokale LLM kann nach einem Neustart die Antwort der gerade laufenden
+<div id="progress" class="space-y-3">
+    <div role="alert" class="alert alert-warning">
+        <div>
+            <p class="font-semibold">Prüfauftrag nicht im Server-Speicher</p>
+            <p class="text-sm">
+                Der Server wurde vermutlich neu gestartet (z.&nbsp;B. durch
+                <code class="badge badge-ghost badge-sm">--reload</code>) oder der Auftrag stammt aus einer früheren Sitzung.
+            </p>
+        </div>
+    </div>
+    <p class="text-sm text-slate-600">Das lokale LLM kann nach einem Neustart die Antwort der gerade laufenden
         Anfrage noch zu Ende generieren — das ist normal und beendet sich von allein.</p>
-    <p><a href="/">Neue Prüfung starten</a></p>
+    <p><a href="/" class="link link-primary">Neue Prüfung starten</a></p>
 </div>

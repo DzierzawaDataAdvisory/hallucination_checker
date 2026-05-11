@@ -4,7 +4,7 @@ prod (qwen2.5:32b) share the same code.
 import os
 
 LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "http://localhost:11434/v1")
-LLM_MODEL = os.environ.get("LLM_MODEL", "gemma4:e4b")
+LLM_MODEL = os.environ.get("LLM_MODEL", "gemma4:e2b")
 LLM_TEMPERATURE = float(os.environ.get("LLM_TEMPERATURE", "0.0"))
 LLM_API_KEY = os.environ.get("LLM_API_KEY", "not-needed")
 
@@ -23,3 +23,19 @@ ARXIV_URL = "http://export.arxiv.org/api/query"
 
 CHECKPOINT_DB_PATH = os.environ.get("CHECKPOINT_DB_PATH", "checkpoints.db")
 UPLOAD_DIR = os.environ.get("UPLOAD_DIR", "uploads")
+
+LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
+
+
+def run_config_snapshot() -> dict:
+    """Stable snapshot of the runtime knobs that affect a verification run.
+    Persisted with each report so results stay reproducible even if env
+    values change between runs."""
+    return {
+        "llm_model": LLM_MODEL,
+        "llm_base_url": LLM_BASE_URL,
+        "llm_temperature": LLM_TEMPERATURE,
+        "fuzzy_match_threshold": FUZZY_MATCH_THRESHOLD,
+        "max_api_retries": MAX_API_RETRIES,
+        "llm_json_max_retries": LLM_JSON_MAX_RETRIES,
+    }

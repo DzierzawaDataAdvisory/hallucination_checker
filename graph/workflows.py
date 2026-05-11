@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Optional
 
 from pydantic import BaseModel, Field
@@ -18,39 +19,64 @@ from services.title_search import gather_title_candidates
 from services.url_fetcher import URLFetchError, fetch_url_metadata
 
 
+log = logging.getLogger("referenzpruefer.workflows")
+
+
 async def doi_workflow(state: GraphState) -> dict:
     ref = state["raw_references"][state["current_index"]]
+    idx = state["current_index"]
     doi = (ref.doi or "").strip()
+    trace = [f"DOI-Workflow gestartet (DOI: {doi})"]
+    log.info("ref %d: DOI workflow — doi=%s", idx, doi)
     try:
         message = await fetch_crossref_metadata(doi)
     except ExternalAPIError as e:
+        trace.append(f"CrossRef-Abruf fehlgeschlagen: {e}")
+        log.warning("ref %d: CrossRef transport error — %s", idx, e)
         return {
             "pending": Pending(
                 workflow="doi",
                 found_metadata=None,
                 discrepancies=[],
                 confidence=0.0,
+                trace=trace,
             ),
             "errors": [f"DOI-Workflow für {doi}: {e}"],
         }
 
     if message is None:
+        trace.append("CrossRef: DOI nicht auffindbar (HTTP 404)")
+        log.info("ref %d: CrossRef 404 for doi=%s", idx, doi)
         return {
             "pending": Pending(
                 workflow="doi",
                 found_metadata=None,
                 discrepancies=[f"DOI {doi} bei CrossRef nicht auffindbar."],
                 confidence=0.0,
+                trace=trace,
             )
         }
 
     normalized = normalize_crossref(message)
+    discrepancies = _deterministic_doi_checks(ref, normalized)
+    trace.append(
+        f"CrossRef-Treffer: Titel={normalized.get('title') or '—'} · "
+        f"Jahr={normalized.get('year') or '—'} · "
+        f"Autoren={len(normalized.get('authors') or [])}"
+    )
+    if discrepancies:
+        trace.append(f"Deterministische Vorprüfung meldet: {'; '.join(discrepancies)}")
+    log.info(
+        "ref %d: CrossRef hit — title=%r year=%s discrepancies=%d",
+        idx, normalized.get("title"), normalized.get("year"), len(discrepancies),
+    )
     return {
         "pending": Pending(
             workflow="doi",
             found_metadata=normalized,
-            discrepancies=_deterministic_doi_checks(ref, normalized),
+            discrepancies=discrepancies,
             confidence=1.0,
+            trace=trace,
         )
     }
 
@@ -73,37 +99,60 @@ async def url_workflow(state: GraphState) -> dict:
     """Fetch the URL, extract page metadata (OG/JSON-LD/citation_*),
     and hand off to classify_result for the LLM-based comparison."""
     ref = state["raw_references"][state["current_index"]]
+    idx = state["current_index"]
     url = (ref.url or "").strip()
+    trace = [f"URL-Workflow gestartet (URL: {url})"]
+    log.info("ref %d: URL workflow — url=%s", idx, url)
 
     try:
         metadata = await fetch_url_metadata(url)
     except URLFetchError as e:
+        trace.append(f"URL-Abruf fehlgeschlagen: {e}")
+        log.warning("ref %d: URL transport error — %s", idx, e)
         return {
             "pending": Pending(
                 workflow="url",
                 found_metadata=None,
                 discrepancies=[f"URL nicht erreichbar: {e}"],
                 confidence=0.0,
+                trace=trace,
             ),
             "errors": [f"URL-Workflow für {url}: {e}"],
         }
 
     if metadata is None:
+        trace.append("URL liefert kein abrufbares Dokument (4xx)")
+        log.info("ref %d: URL 4xx — %s", idx, url)
         return {
             "pending": Pending(
                 workflow="url",
                 found_metadata=None,
                 discrepancies=[f"URL liefert kein abrufbares Dokument: {url}"],
                 confidence=0.0,
+                trace=trace,
             )
         }
 
+    discrepancies = _deterministic_url_checks(ref, metadata)
+    trace.append(
+        f"Seitenmetadaten extrahiert: Titel={metadata.get('title') or '—'} · "
+        f"Jahr={metadata.get('year') or '—'} · "
+        f"Autoren={len(metadata.get('authors') or [])} · "
+        f"DOI={metadata.get('doi') or '—'}"
+    )
+    if discrepancies:
+        trace.append(f"Deterministische Vorprüfung meldet: {'; '.join(discrepancies)}")
+    log.info(
+        "ref %d: URL parsed — title=%r year=%s discrepancies=%d",
+        idx, metadata.get("title"), metadata.get("year"), len(discrepancies),
+    )
     return {
         "pending": Pending(
             workflow="url",
             found_metadata=metadata,
-            discrepancies=_deterministic_url_checks(ref, metadata),
+            discrepancies=discrepancies,
             confidence=1.0,
+            trace=trace,
         )
     }
 
@@ -150,19 +199,35 @@ Antworte als JSON-Objekt:
 
 async def title_search_workflow(state: GraphState) -> dict:
     ref = state["raw_references"][state["current_index"]]
+    idx = state["current_index"]
     title = (ref.title or "").strip()
+    trace = [f"Titelsuche-Workflow gestartet (Titel: {title!r}, Typ: {ref.ref_type})"]
+    log.info("ref %d: title search — title=%r type=%s", idx, title, ref.ref_type)
 
     if not title:
+        trace.append("Kein Titel vorhanden — Abbruch.")
         return {
             "pending": Pending(
                 workflow="title_search",
                 found_metadata=None,
                 discrepancies=["Kein Titel vorhanden — Titelsuche nicht möglich."],
                 confidence=0.0,
+                trace=trace,
             )
         }
 
     candidates = await gather_title_candidates(title, ref.ref_type)
+    by_source: dict[str, int] = {}
+    for c in candidates:
+        by_source[c.get("_source") or "?"] = by_source.get(c.get("_source") or "?", 0) + 1
+    trace.append(
+        "Kandidaten gesammelt: " + (
+            ", ".join(f"{src}={n}" for src, n in sorted(by_source.items()))
+            if by_source else "keine"
+        )
+    )
+    log.info("ref %d: title search → %d candidates (%s)", idx, len(candidates), by_source)
+
     if not candidates:
         return {
             "pending": Pending(
@@ -170,21 +235,30 @@ async def title_search_workflow(state: GraphState) -> dict:
                 found_metadata=None,
                 discrepancies=["Keine Treffer in Semantic Scholar / OpenAlex / arXiv."],
                 confidence=0.0,
+                trace=trace,
             )
         }
 
     try:
         pick = await _pick_best_candidate(ref, candidates)
     except LLMJSONError as e:
+        trace.append(f"LLM-Auswahl fehlgeschlagen: {e}")
+        log.warning("ref %d: title-search LLM pick failed — %s", idx, e)
         return {
             "pending": Pending(
                 workflow="title_search",
                 found_metadata=None,
                 discrepancies=[f"LLM-Auswahl fehlgeschlagen: {e}"],
                 confidence=0.0,
+                trace=trace,
             ),
             "errors": [f"Titelsuche-Auswahl: {e}"],
         }
+
+    trace.append(
+        f"LLM-Auswahl: best_match_index={pick.best_match_index}, "
+        f"Konfidenz={pick.confidence:.2f} — {pick.reasoning or '—'}"
+    )
 
     if (
         pick.best_match_index is None
@@ -192,6 +266,14 @@ async def title_search_workflow(state: GraphState) -> dict:
         or pick.best_match_index >= len(candidates)
         or pick.confidence < config.FUZZY_MATCH_THRESHOLD
     ):
+        trace.append(
+            f"Kein Treffer mit Konfidenz ≥ {config.FUZZY_MATCH_THRESHOLD:.2f} — "
+            "Workflow ohne Match abgeschlossen."
+        )
+        log.info(
+            "ref %d: title-search pick rejected (idx=%s, conf=%.2f)",
+            idx, pick.best_match_index, pick.confidence,
+        )
         return {
             "pending": Pending(
                 workflow="title_search",
@@ -200,17 +282,47 @@ async def title_search_workflow(state: GraphState) -> dict:
                     f"Kein Treffer mit Konfidenz ≥ {config.FUZZY_MATCH_THRESHOLD:.2f}."
                 ],
                 confidence=pick.confidence,
+                trace=trace,
             )
         }
 
-    best = candidates[pick.best_match_index]
+    best = dict(candidates[pick.best_match_index])
+    # Attach the non-chosen candidates so the report can show what else
+    # the LLM considered. Without this the reviewer can't second-guess the pick.
+    best["_alternates"] = [
+        _summarize_candidate(c, i)
+        for i, c in enumerate(candidates)
+        if i != pick.best_match_index
+    ]
+    trace.append(
+        f"Gewählt: [{pick.best_match_index}] {best.get('_source', '?')} — "
+        f"{best.get('title') or '—'}"
+    )
+    log.info(
+        "ref %d: title-search picked idx=%d source=%s title=%r conf=%.2f",
+        idx, pick.best_match_index, best.get("_source"), best.get("title"), pick.confidence,
+    )
     return {
         "pending": Pending(
             workflow="title_search",
             found_metadata=best,
             discrepancies=pick.discrepancies,
             confidence=pick.confidence,
+            trace=trace,
         )
+    }
+
+
+def _summarize_candidate(c: dict, idx: int) -> dict:
+    """Compact, JSON-friendly view of an alternative candidate for the report."""
+    return {
+        "index": idx,
+        "source": c.get("_source"),
+        "title": c.get("title"),
+        "authors": c.get("authors") or [],
+        "year": c.get("year"),
+        "doi": c.get("doi"),
+        "url": c.get("url"),
     }
 
 

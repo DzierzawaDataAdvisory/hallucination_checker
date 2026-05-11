@@ -39,6 +39,9 @@ class VerificationResult(BaseModel):
     found_metadata: Optional[dict] = None
     discrepancies: list[str] = Field(default_factory=list)
     reasoning: str = ""
+    # Human-readable step log for this reference, surfaced in the report so
+    # reviewers can audit *why* the system reached its verdict.
+    trace: list[str] = Field(default_factory=list)
 
 
 class Pending(BaseModel):
@@ -48,6 +51,9 @@ class Pending(BaseModel):
     found_metadata: Optional[dict] = None
     discrepancies: list[str] = Field(default_factory=list)
     confidence: float = 0.0
+    # Steps the workflow performed (API calls, candidate counts, picks).
+    # Carried over into VerificationResult.trace by classify_result.
+    trace: list[str] = Field(default_factory=list)
 
 
 class GraphState(TypedDict, total=False):
@@ -59,3 +65,6 @@ class GraphState(TypedDict, total=False):
     current_index: int
     pending: Optional[Pending]
     summary: Optional[dict]
+    # Snapshot of the runtime config (model, thresholds, …) taken at the
+    # end of the run so the report is reproducible even if env vars change.
+    run_config: Optional[dict]

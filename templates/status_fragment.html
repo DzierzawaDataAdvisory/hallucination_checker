@@ -2,25 +2,27 @@
      hx-get="/status/{{ job_id }}/fragment"
      hx-trigger="every 2s"
      hx-swap="outerHTML"
-     class="progress-block">
+     class="space-y-3">
     {% if job.status == "error" %}
-        <p class="error-box">Fehler: {{ job.error }}</p>
-        <p><a href="/">Zurück zur Startseite</a></p>
+        <div role="alert" class="alert alert-error">
+            <span>Fehler: {{ job.error }}</span>
+        </div>
+        <p><a href="/" class="link link-primary">Zurück zur Startseite</a></p>
     {% else %}
         {% set total = job.progress.total %}
         {% set current = job.progress.current %}
         {% if total %}
-            <p class="progress-text">
+            <p>
                 Prüfe Referenz <strong>{{ current + 1 if current < total else total }}</strong>
-                von <strong>{{ total }}</strong>{% if job.current_ref %}: <em>{{ job.current_ref }}</em>{% endif %}
+                von <strong>{{ total }}</strong>{% if job.current_ref %}: <em class="text-slate-700">{{ job.current_ref }}</em>{% endif %}
             </p>
-            <progress value="{{ current }}" max="{{ total }}"></progress>
+            <progress class="progress progress-primary w-full" value="{{ current }}" max="{{ total }}"></progress>
         {% else %}
-            <p class="progress-text">Dokument wird gelesen und Referenzen werden extrahiert…</p>
-            <progress></progress>
+            <p>Dokument wird gelesen und Referenzen werden extrahiert…</p>
+            <progress class="progress progress-primary w-full"></progress>
         {% endif %}
         {% if job.phase %}
-            <p class="phase-text">Aktueller Schritt: <span>{{ job.phase }}</span></p>
+            <p class="text-sm text-slate-600">Aktueller Schritt: <span class="badge badge-ghost">{{ job.phase }}</span></p>
         {% endif %}
     {% endif %}
 </div>

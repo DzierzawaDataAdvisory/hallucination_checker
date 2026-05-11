@@ -1,33 +1,43 @@
 {% extends "base.html" %}
 {% block title %}Datei hochladen · Referenzprüfer{% endblock %}
 {% block content %}
-<section class="upload-card">
-    <h2>Abschlussarbeit prüfen</h2>
-    <p class="hint">
-        Lade eine <code>.docx</code>-Datei hoch. Die App extrahiert das Literaturverzeichnis,
-        prüft jede Quelle gegen öffentliche Metadaten-APIs (CrossRef, später Semantic Scholar,
-        OpenAlex, arXiv) und erstellt einen Verifikationsbericht.
-    </p>
+<section class="card bg-base-100 shadow-sm max-w-2xl mx-auto">
+    <div class="card-body">
+        <h2 class="card-title">Abschlussarbeit prüfen</h2>
+        <p class="text-slate-600">
+            Lade eine <code class="badge badge-ghost badge-sm">.docx</code>-Datei hoch. Die App extrahiert das Literaturverzeichnis,
+            prüft jede Quelle gegen öffentliche Metadaten-APIs (CrossRef, Semantic Scholar,
+            OpenAlex, arXiv) und erstellt einen Verifikationsbericht.
+        </p>
 
-    {% if error %}
-    <div class="error-box">{{ error }}</div>
-    {% endif %}
+        {% if error %}
+        <div role="alert" class="alert alert-error mt-2">
+            <span>{{ error }}</span>
+        </div>
+        {% endif %}
 
-    <form action="/verify" method="post" enctype="multipart/form-data" class="upload-form">
-        <label class="file-drop">
-            <input type="file" name="file" accept=".docx" required>
-            <span>Datei auswählen oder hierhin ziehen (.docx)</span>
-        </label>
-        <button type="submit">Prüfung starten</button>
-    </form>
+        <form action="/verify" method="post" enctype="multipart/form-data" class="flex flex-col gap-4 mt-4">
+            <label class="form-control w-full">
+                <div class="label">
+                    <span class="label-text">DOCX-Datei auswählen</span>
+                </div>
+                <input type="file" name="file" accept=".docx" required
+                       class="file-input file-input-bordered file-input-primary w-full" />
+            </label>
+            <button type="submit" class="btn btn-primary self-start">Prüfung starten</button>
+        </form>
 
-    <details class="meta">
-        <summary>Hinweise zum aktuellen Stand</summary>
-        <ul>
-            <li>Aktiv: DOI (CrossRef), URL (OpenGraph / JSON-LD / Highwire) und Titelsuche (Semantic Scholar + OpenAlex + arXiv).</li>
-            <li>Quellen ohne DOI, URL und Titel werden als <em>übersprungen</em> markiert.</li>
-            <li>Lokales LLM erforderlich (Ollama oder vLLM, OpenAI-kompatibler Endpoint).</li>
-        </ul>
-    </details>
+        <div class="collapse collapse-arrow bg-base-200 mt-6">
+            <input type="checkbox" />
+            <div class="collapse-title text-sm font-medium">Hinweise zum aktuellen Stand</div>
+            <div class="collapse-content text-sm text-slate-700">
+                <ul class="list-disc pl-5 space-y-1">
+                    <li>Aktiv: DOI (CrossRef), URL (OpenGraph / JSON-LD / Highwire) und Titelsuche (Semantic Scholar + OpenAlex + arXiv).</li>
+                    <li>Quellen ohne DOI, URL und Titel werden als <em>übersprungen</em> markiert.</li>
+                    <li>Lokales LLM erforderlich (Ollama oder vLLM, OpenAI-kompatibler Endpoint).</li>
+                </ul>
+            </div>
+        </div>
+    </div>
 </section>
 {% endblock %}

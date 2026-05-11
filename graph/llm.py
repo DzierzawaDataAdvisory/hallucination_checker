@@ -8,6 +8,8 @@ schema, and retries with a stricter follow-up message before giving up.
 from __future__ import annotations
 
 import json
+import logging
+import time
 from typing import TypeVar
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -17,6 +19,7 @@ from pydantic import TypeAdapter, ValidationError
 import config
 
 
+log = logging.getLogger("referenzpruefer.llm")
 T = TypeVar("T")
 
 
@@ -87,14 +90,25 @@ async def llm_json_call(
     last_error: Exception | None = None
 
     for attempt in range(max_retries + 1):
+        started = time.monotonic()
         response = await llm.ainvoke(messages)
+        elapsed = time.monotonic() - started
         text = response.content if isinstance(response.content, str) else str(response.content)
         payload = _extract_json_payload(text)
         try:
             data = json.loads(payload)
-            return adapter.validate_python(data)
+            result = adapter.validate_python(data)
+            log.info(
+                "llm call ok (attempt=%d/%d, %.2fs, chars=%d)",
+                attempt + 1, max_retries + 1, elapsed, len(text),
+            )
+            return result
         except (json.JSONDecodeError, ValidationError) as e:
             last_error = e
+            log.warning(
+                "llm call returned invalid JSON (attempt=%d/%d, %.2fs): %s",
+                attempt + 1, max_retries + 1, elapsed, e,
+            )
             if attempt == max_retries:
                 break
             messages.append(AIMessage(content=text))

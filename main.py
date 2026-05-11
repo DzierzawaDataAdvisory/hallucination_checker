@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
+import time
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any
@@ -19,6 +21,32 @@ from graph.graph import build_graph
 from services.docx_parser import LiteratureSectionNotFound
 
 
+def _configure_logging() -> None:
+    """Idempotent root-logger setup. Honours LOG_LEVEL; emits a single line
+    format suitable for both `uvicorn --reload` consoles and pipe-to-file."""
+    root = logging.getLogger()
+    if getattr(root, "_referenzpruefer_configured", False):
+        return
+    level = getattr(logging, config.LOG_LEVEL, logging.INFO)
+    handler = logging.StreamHandler()
+    handler.setFormatter(
+        logging.Formatter(
+            "%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+            datefmt="%H:%M:%S",
+        )
+    )
+    root.setLevel(level)
+    root.addHandler(handler)
+    # Quiet down libraries that are otherwise noisy at INFO.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    root._referenzpruefer_configured = True  # type: ignore[attr-defined]
+
+
+_configure_logging()
+log = logging.getLogger("referenzpruefer.app")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     os.makedirs(config.UPLOAD_DIR, exist_ok=True)
@@ -27,10 +55,21 @@ async def lifespan(app: FastAPI):
     await saver.setup()
     app.state.graph = build_graph().compile(checkpointer=saver)
     app.state.jobs = {}
+    # Keep references to running background tasks so Python's GC doesn't
+    # collect them mid-run (asyncio.create_task warns about fire-and-forget).
+    app.state.tasks = {}
+    log.info(
+        "startup: model=%s base_url=%s temp=%s threshold=%s",
+        config.LLM_MODEL,
+        config.LLM_BASE_URL,
+        config.LLM_TEMPERATURE,
+        config.FUZZY_MATCH_THRESHOLD,
+    )
     try:
         yield
     finally:
         await conn.close()
+        log.info("shutdown: checkpoint DB closed")
 
 
 app = FastAPI(lifespan=lifespan, title="Referenzprüfer")
@@ -68,8 +107,13 @@ async def verify(request: Request, file: UploadFile = File(...)):
         "error": None,
     }
 
-    asyncio.create_task(_run_graph_job(request.app, job_id, docx_path))
+    task = asyncio.create_task(
+        _run_graph_job(request.app, job_id, docx_path), name=f"job-{job_id}"
+    )
+    request.app.state.tasks[job_id] = task
+    task.add_done_callback(lambda _t: request.app.state.tasks.pop(job_id, None))
 
+    log.info("job %s: queued, docx=%s", job_id, docx_path)
     return RedirectResponse(f"/status/{job_id}", status_code=303)
 
 
@@ -122,6 +166,7 @@ async def report_page(request: Request, job_id: str):
             "results": final_state.get("results") or [],
             "summary": final_state.get("summary") or {},
             "errors": final_state.get("errors") or [],
+            "run_config": final_state.get("run_config") or {},
         },
     )
 
@@ -161,6 +206,8 @@ async def _run_graph_job(app: FastAPI, job_id: str, docx_path: str) -> None:
         "recursion_limit": 2000,
     }
     final_state: dict[str, Any] | None = None
+    started = time.monotonic()
+    log.info("job %s: starting graph run", job_id)
     try:
         # Dual stream: "values" gives full state snapshots (for progress/current_ref);
         # "updates" tells us which node just ran (for the phase label).
@@ -183,12 +230,26 @@ async def _run_graph_job(app: FastAPI, job_id: str, docx_path: str) -> None:
                     jobs[job_id]["phase"] = _NODE_PHASES.get(node_name, node_name)
         jobs[job_id]["status"] = "done"
         jobs[job_id]["result"] = final_state
+        summary = (final_state or {}).get("summary") or {}
+        log.info(
+            "job %s: done in %.1fs — total=%s verified=%s mismatch=%s "
+            "not_found=%s skipped=%s",
+            job_id,
+            time.monotonic() - started,
+            summary.get("total"),
+            summary.get("verified"),
+            summary.get("mismatch"),
+            summary.get("not_found"),
+            summary.get("skipped"),
+        )
     except LiteratureSectionNotFound as e:
         jobs[job_id]["status"] = "error"
         jobs[job_id]["error"] = str(e)
+        log.warning("job %s: bibliography not found — %s", job_id, e)
     except Exception as e:
         jobs[job_id]["status"] = "error"
         jobs[job_id]["error"] = f"Unerwarteter Fehler: {type(e).__name__}: {e}"
+        log.exception("job %s: aborted with %s", job_id, type(e).__name__)
     finally:
         try:
             os.unlink(docx_path)

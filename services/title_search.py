@@ -8,6 +8,7 @@ care which source produced a hit.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -16,6 +17,9 @@ from typing import Any, Optional
 import httpx
 
 import config
+
+
+log = logging.getLogger("referenzpruefer.title_search")
 
 
 # ---------------------------------------------------------------------------
@@ -79,20 +83,35 @@ async def fetch_semantic_scholar(title: str, limit: int = 3) -> list[dict]:
     }
     async with httpx.AsyncClient(timeout=config.API_TIMEOUT_SECONDS) as client:
         for attempt in range(config.MAX_API_RETRIES):
+            started = time.monotonic()
             try:
                 resp = await client.get(
                     config.SEMANTIC_SCHOLAR_URL, params=params, headers=headers
                 )
+                elapsed = time.monotonic() - started
+                log.debug(
+                    "S2 GET → %d (%.2fs, attempt %d/%d)",
+                    resp.status_code, elapsed, attempt + 1, config.MAX_API_RETRIES,
+                )
                 if resp.status_code == 200:
-                    return _normalize_semantic_scholar(resp.json())
+                    hits = _normalize_semantic_scholar(resp.json())
+                    log.info("S2: %d hits for title=%r", len(hits), title)
+                    return hits
                 if resp.status_code == 429:
-                    # Rate-limited: back off, then retry
+                    log.warning(
+                        "S2 rate-limited (attempt %d/%d), backing off",
+                        attempt + 1, config.MAX_API_RETRIES,
+                    )
                     await asyncio.sleep(1.5 * (attempt + 1))
                     continue
                 if 400 <= resp.status_code < 500:
+                    log.info("S2 HTTP %d for title=%r — no retry", resp.status_code, title)
                     return []
-            except httpx.RequestError:
-                pass
+            except httpx.RequestError as e:
+                log.warning(
+                    "S2 request error (attempt %d/%d): %s",
+                    attempt + 1, config.MAX_API_RETRIES, e,
+                )
             if attempt < config.MAX_API_RETRIES - 1:
                 await asyncio.sleep(0.5 * (attempt + 1))
     return []
@@ -135,16 +154,29 @@ async def fetch_openalex(title: str, per_page: int = 3) -> list[dict]:
     }
     async with httpx.AsyncClient(timeout=config.API_TIMEOUT_SECONDS) as client:
         for attempt in range(config.MAX_API_RETRIES):
+            started = time.monotonic()
             try:
                 resp = await client.get(
                     config.OPENALEX_URL, params=params, headers=headers
                 )
+                elapsed = time.monotonic() - started
+                log.debug(
+                    "OpenAlex GET → %d (%.2fs, attempt %d/%d)",
+                    resp.status_code, elapsed, attempt + 1, config.MAX_API_RETRIES,
+                )
                 if resp.status_code == 200:
-                    return _normalize_openalex(resp.json())
+                    hits = _normalize_openalex(resp.json())
+                    log.info("OpenAlex: %d hits for title=%r", len(hits), title)
+                    return hits
                 if 400 <= resp.status_code < 500 and resp.status_code != 429:
+                    log.info("OpenAlex HTTP %d for title=%r — no retry",
+                             resp.status_code, title)
                     return []
-            except httpx.RequestError:
-                pass
+            except httpx.RequestError as e:
+                log.warning(
+                    "OpenAlex request error (attempt %d/%d): %s",
+                    attempt + 1, config.MAX_API_RETRIES, e,
+                )
             if attempt < config.MAX_API_RETRIES - 1:
                 await asyncio.sleep(0.5 * (attempt + 1))
     return []
@@ -200,16 +232,29 @@ async def fetch_arxiv(title: str, max_results: int = 3) -> list[dict]:
     }
     async with httpx.AsyncClient(timeout=config.API_TIMEOUT_SECONDS) as client:
         for attempt in range(config.MAX_API_RETRIES):
+            started = time.monotonic()
             try:
                 resp = await client.get(
                     config.ARXIV_URL, params=params, headers=headers
                 )
+                elapsed = time.monotonic() - started
+                log.debug(
+                    "arXiv GET → %d (%.2fs, attempt %d/%d)",
+                    resp.status_code, elapsed, attempt + 1, config.MAX_API_RETRIES,
+                )
                 if resp.status_code == 200:
-                    return _normalize_arxiv(resp.text)
+                    hits = _normalize_arxiv(resp.text)
+                    log.info("arXiv: %d hits for title=%r", len(hits), title)
+                    return hits
                 if 400 <= resp.status_code < 500:
+                    log.info("arXiv HTTP %d for title=%r — no retry",
+                             resp.status_code, title)
                     return []
-            except httpx.RequestError:
-                pass
+            except httpx.RequestError as e:
+                log.warning(
+                    "arXiv request error (attempt %d/%d): %s",
+                    attempt + 1, config.MAX_API_RETRIES, e,
+                )
             if attempt < config.MAX_API_RETRIES - 1:
                 await asyncio.sleep(0.5 * (attempt + 1))
     return []

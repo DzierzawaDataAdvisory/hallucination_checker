@@ -1,9 +1,13 @@
 """Find and extract the bibliography section from a .docx file."""
 from __future__ import annotations
 
+import logging
 import re
 
 from docx import Document
+
+
+log = logging.getLogger("referenzpruefer.docx")
 
 
 # Anchors the keyword as the heading itself: optional numeric/letter prefix,
@@ -33,19 +37,27 @@ def extract_literature_section(path: str) -> str:
     doc = Document(path)
     paragraphs = [p.text.strip() for p in doc.paragraphs]
 
+    matched_by = "heading"
     start_idx = _find_by_heading(paragraphs)
     if start_idx is None:
+        matched_by = "citation-pattern fallback"
         start_idx = _find_by_citation_pattern(paragraphs)
     if start_idx is None:
+        log.warning("docx %s: no bibliography section detected", path)
         raise LiteratureSectionNotFound(
             "Kein Literaturverzeichnis im Dokument gefunden."
         )
 
     body = "\n".join(p for p in paragraphs[start_idx:] if p)
     if not body.strip():
+        log.warning("docx %s: heading matched but body empty", path)
         raise LiteratureSectionNotFound(
             "Literaturverzeichnis-Überschrift gefunden, aber kein Inhalt."
         )
+    log.info(
+        "docx %s: bibliography found via %s at paragraph %d (%d chars)",
+        path, matched_by, start_idx, len(body),
+    )
     return body
 
 
