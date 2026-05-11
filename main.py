@@ -19,6 +19,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 import config
 from graph.graph import build_graph
 from services.docx_parser import LiteratureSectionNotFound
+from services.report_markdown import render_markdown_report
 
 
 def _configure_logging() -> None:
@@ -92,11 +93,42 @@ async def verify(request: Request, file: UploadFile = File(...)):
             status_code=400,
         )
 
+    # Fast-fail on outrageous Content-Length before reading anything.
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > config.MAX_UPLOAD_BYTES:
+        return templates.TemplateResponse(
+            request,
+            "index.html",
+            {
+                "error": (
+                    f"Datei zu groß ({int(content_length) / 1024 / 1024:.1f} MB > "
+                    f"{config.MAX_UPLOAD_BYTES / 1024 / 1024:.0f} MB)."
+                )
+            },
+            status_code=413,
+        )
+
+    # Read body with hard cap to defend against missing/lying Content-Length.
+    data = await file.read(config.MAX_UPLOAD_BYTES + 1)
+    if len(data) > config.MAX_UPLOAD_BYTES:
+        return templates.TemplateResponse(
+            request,
+            "index.html",
+            {
+                "error": (
+                    f"Datei zu groß (Obergrenze "
+                    f"{config.MAX_UPLOAD_BYTES / 1024 / 1024:.0f} MB)."
+                )
+            },
+            status_code=413,
+        )
+
     job_id = str(uuid.uuid4())
     docx_path = os.path.join(config.UPLOAD_DIR, f"{job_id}.docx")
     with open(docx_path, "wb") as f:
-        f.write(await file.read())
+        f.write(data)
 
+    _evict_old_jobs(request.app.state.jobs)
     request.app.state.jobs[job_id] = {
         "status": "running",
         "progress": {"current": 0, "total": None},
@@ -105,6 +137,8 @@ async def verify(request: Request, file: UploadFile = File(...)):
         "phase_node": None,
         "result": None,
         "error": None,
+        "created_at": time.time(),
+        "finished_at": None,
     }
 
     task = asyncio.create_task(
@@ -113,8 +147,40 @@ async def verify(request: Request, file: UploadFile = File(...)):
     request.app.state.tasks[job_id] = task
     task.add_done_callback(lambda _t: request.app.state.tasks.pop(job_id, None))
 
-    log.info("job %s: queued, docx=%s", job_id, docx_path)
+    log.info("job %s: queued, docx=%s (%d bytes)", job_id, docx_path, len(data))
     return RedirectResponse(f"/status/{job_id}", status_code=303)
+
+
+def _evict_old_jobs(jobs: dict[str, dict]) -> None:
+    """Drop finished jobs older than JOB_RETENTION_HOURS, then enforce an
+    absolute LRU cap. Running jobs are never evicted."""
+    if not jobs:
+        return
+    now = time.time()
+    cutoff = now - config.JOB_RETENTION_HOURS * 3600
+    expired = [
+        jid for jid, j in jobs.items()
+        if j.get("status") != "running"
+        and j.get("finished_at") is not None
+        and j["finished_at"] < cutoff
+    ]
+    for jid in expired:
+        jobs.pop(jid, None)
+    if expired:
+        log.info("evicted %d jobs older than %.1fh", len(expired), config.JOB_RETENTION_HOURS)
+
+    if len(jobs) <= config.MAX_JOBS_RETAINED:
+        return
+    # Sort finished jobs by finish-time, drop the oldest until under cap.
+    finished = sorted(
+        ((jid, j.get("finished_at") or 0.0) for jid, j in jobs.items()
+         if j.get("status") != "running"),
+        key=lambda t: t[1],
+    )
+    to_drop = len(jobs) - config.MAX_JOBS_RETAINED
+    for jid, _ in finished[:to_drop]:
+        jobs.pop(jid, None)
+    log.info("evicted %d jobs over LRU cap of %d", to_drop, config.MAX_JOBS_RETAINED)
 
 
 @app.get("/status/{job_id}", response_class=HTMLResponse)
@@ -168,6 +234,29 @@ async def report_page(request: Request, job_id: str):
             "errors": final_state.get("errors") or [],
             "run_config": final_state.get("run_config") or {},
         },
+    )
+
+
+@app.get("/report/{job_id}/download")
+async def report_download(request: Request, job_id: str):
+    """Return the verification report as a Markdown file (attachment)."""
+    job = request.app.state.jobs.get(job_id)
+    if not job:
+        raise HTTPException(404, "Job nicht gefunden.")
+    if job["status"] != "done":
+        raise HTTPException(425, "Bericht noch nicht fertig.")
+    final_state = job["result"] or {}
+    body = render_markdown_report(
+        summary=final_state.get("summary"),
+        results=final_state.get("results"),
+        errors=final_state.get("errors"),
+        run_config=final_state.get("run_config"),
+    )
+    filename = f"referenzbericht-{job_id[:8]}.md"
+    return Response(
+        content=body,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 
@@ -251,6 +340,7 @@ async def _run_graph_job(app: FastAPI, job_id: str, docx_path: str) -> None:
         jobs[job_id]["error"] = f"Unerwarteter Fehler: {type(e).__name__}: {e}"
         log.exception("job %s: aborted with %s", job_id, type(e).__name__)
     finally:
+        jobs[job_id]["finished_at"] = time.time()
         try:
             os.unlink(docx_path)
         except OSError:

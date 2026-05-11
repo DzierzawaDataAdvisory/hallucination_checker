@@ -72,30 +72,53 @@ async def fetch_url_metadata(url: str) -> Optional[dict]:
         for attempt in range(config.MAX_API_RETRIES):
             started = time.monotonic()
             try:
-                resp = await client.get(url, headers=headers)
-                elapsed = time.monotonic() - started
-                log.debug(
-                    "GET %s → %d (%.2fs, attempt %d/%d, final_url=%s)",
-                    url, resp.status_code, elapsed,
-                    attempt + 1, config.MAX_API_RETRIES, resp.url,
-                )
-                if resp.status_code == 200:
-                    return parse_html_metadata(resp.text, str(resp.url))
-                if 400 <= resp.status_code < 500:
-                    log.info("URL HTTP %d for %s — no retry", resp.status_code, url)
-                    return None
-                if 500 <= resp.status_code < 600:
-                    last_exc = URLFetchError(f"HTTP {resp.status_code}")
-                    log.warning(
-                        "URL HTTP %d for %s (attempt %d/%d)",
-                        resp.status_code, url, attempt + 1, config.MAX_API_RETRIES,
+                # Stream so we can enforce a body-size cap without first
+                # loading the whole page into memory.
+                async with client.stream("GET", url, headers=headers) as resp:
+                    elapsed = time.monotonic() - started
+                    log.debug(
+                        "GET %s → %d (%.2fs, attempt %d/%d, final_url=%s)",
+                        url, resp.status_code, elapsed,
+                        attempt + 1, config.MAX_API_RETRIES, resp.url,
                     )
+                    if resp.status_code == 200:
+                        cl = resp.headers.get("content-length")
+                        if cl and cl.isdigit() and int(cl) > config.MAX_URL_RESPONSE_BYTES:
+                            raise URLFetchError(
+                                f"Antwort zu groß: Content-Length {cl} bytes > "
+                                f"{config.MAX_URL_RESPONSE_BYTES}"
+                            )
+                        body = bytearray()
+                        async for chunk in resp.aiter_bytes():
+                            body.extend(chunk)
+                            if len(body) > config.MAX_URL_RESPONSE_BYTES:
+                                raise URLFetchError(
+                                    f"Antwort > {config.MAX_URL_RESPONSE_BYTES} bytes — Abbruch"
+                                )
+                        encoding = resp.encoding or "utf-8"
+                        text = body.decode(encoding, errors="replace")
+                        return parse_html_metadata(text, str(resp.url))
+                    if 400 <= resp.status_code < 500:
+                        log.info("URL HTTP %d for %s — no retry", resp.status_code, url)
+                        return None
+                    if 500 <= resp.status_code < 600:
+                        last_exc = URLFetchError(f"HTTP {resp.status_code}")
+                        log.warning(
+                            "URL HTTP %d for %s (attempt %d/%d)",
+                            resp.status_code, url, attempt + 1, config.MAX_API_RETRIES,
+                        )
             except httpx.RequestError as e:
                 last_exc = e
                 log.warning(
                     "URL request error for %s (attempt %d/%d): %s",
                     url, attempt + 1, config.MAX_API_RETRIES, e,
                 )
+            except URLFetchError as e:
+                # Size-cap violation: don't retry — the URL is going to
+                # exceed the cap again on the same content.
+                last_exc = e
+                log.warning("URL size cap exceeded for %s: %s", url, e)
+                break
             if attempt < config.MAX_API_RETRIES - 1:
                 await asyncio.sleep(0.5 * (attempt + 1))
 

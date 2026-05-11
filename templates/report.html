@@ -168,5 +168,10 @@
     </div>
 </section>
 
-<p class="text-center my-8"><a href="/" class="link link-primary">Neue Datei prüfen</a></p>
+<div class="flex flex-wrap items-center justify-center gap-4 my-8">
+    <a href="/report/{{ job_id }}/download" class="btn btn-primary btn-sm" download>
+        Bericht als Markdown herunterladen
+    </a>
+    <a href="/" class="link link-primary">Neue Datei prüfen</a>
+</div>
 {% endblock %}

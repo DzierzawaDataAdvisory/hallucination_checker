@@ -14,6 +14,36 @@ import config
 log = logging.getLogger("referenzpruefer.crossref")
 
 
+# DOIs in extracted references show up in many shapes — LLMs often keep the
+# `doi:` prefix or even the full `https://doi.org/…` URL. CrossRef wants the
+# bare identifier (`10.…/…`), otherwise the request 404s with no useful signal.
+_DOI_PREFIXES = (
+    "doi:",
+    "doi.org/",
+    "https://doi.org/",
+    "http://doi.org/",
+    "https://dx.doi.org/",
+    "http://dx.doi.org/",
+)
+
+
+def normalize_doi(raw: str) -> str:
+    """Strip common DOI prefixes and surrounding whitespace/punctuation.
+
+    Returns the input unchanged if no known prefix applies — callers are
+    responsible for verifying the result still starts with '10.'.
+    """
+    if not raw:
+        return ""
+    s = raw.strip().strip(".,;)")
+    lower = s.lower()
+    for prefix in _DOI_PREFIXES:
+        if lower.startswith(prefix):
+            s = s[len(prefix):]
+            break
+    return s.strip()
+
+
 class ExternalAPIError(RuntimeError):
     """Transport-level failure talking to a metadata API after all retries."""
 

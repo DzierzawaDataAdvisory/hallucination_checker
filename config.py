@@ -26,6 +26,18 @@ UPLOAD_DIR = os.environ.get("UPLOAD_DIR", "uploads")
 
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
 
+# Hard caps on incoming/outgoing payloads so a single bad input can't OOM
+# the process. 50 MB upload is generous for theses; 5 MB HTML covers all
+# realistic academic landing pages with margin.
+MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
+MAX_URL_RESPONSE_BYTES = int(os.environ.get("MAX_URL_RESPONSE_BYTES", str(5 * 1024 * 1024)))
+
+# How long finished jobs are retained in the in-memory app.state.jobs dict
+# before being evicted, plus an absolute LRU cap so a burst of uploads
+# can't grow unboundedly.
+JOB_RETENTION_HOURS = float(os.environ.get("JOB_RETENTION_HOURS", "24"))
+MAX_JOBS_RETAINED = int(os.environ.get("MAX_JOBS_RETAINED", "50"))
+
 
 def run_config_snapshot() -> dict:
     """Stable snapshot of the runtime knobs that affect a verification run.

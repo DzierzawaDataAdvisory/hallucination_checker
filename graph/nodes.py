@@ -1,8 +1,10 @@
 """LangGraph nodes: parsing, extraction, routing, classification, aggregation."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from typing import Optional
 
 from pydantic import BaseModel, Field, TypeAdapter
 
@@ -20,7 +22,9 @@ log = logging.getLogger("referenzpruefer.nodes")
 # ---------------------------------------------------------------------------
 
 async def parse_docx(state: GraphState) -> dict:
-    text = extract_literature_section(state["docx_path"])
+    # python-docx is synchronous I/O; offload so it doesn't block the
+    # event loop on large theses.
+    text = await asyncio.to_thread(extract_literature_section, state["docx_path"])
     log.info(
         "parse_docx: %d chars extracted from %s",
         len(text), state["docx_path"],
@@ -169,6 +173,25 @@ Antworte als JSON-Objekt:
 _VALID_STATUSES = {"verified", "mismatch", "not_found"}
 
 
+def _count_signal_fields(meta: Optional[dict]) -> int:
+    """Count comparable signals in the found metadata. Title alone is too
+    thin to call something verified — we want at least two of the four
+    independent fields below."""
+    if not meta:
+        return 0
+    count = 0
+    if meta.get("title"):
+        count += 1
+    if meta.get("year"):
+        count += 1
+    authors = meta.get("authors")
+    if authors and isinstance(authors, list) and any(a for a in authors):
+        count += 1
+    if meta.get("doi"):
+        count += 1
+    return count
+
+
 async def classify_result(state: GraphState) -> dict:
     idx = state["current_index"]
     ref = state["raw_references"][idx]
@@ -259,6 +282,24 @@ async def classify_result(state: GraphState) -> dict:
             )
         status = "not_found"
 
+    discrepancies = list(pending.discrepancies)
+    # Deterministic guard against the LLM saying "verified" on metadata too
+    # thin to actually verify (e.g., only title from a bare og:title page).
+    if status == "verified":
+        signals = _count_signal_fields(pending.found_metadata)
+        if signals < 2:
+            extra = (
+                f"Metadaten zu dünn für Verifikation "
+                f"({signals} von 4 Vergleichsfeldern vorhanden)."
+            )
+            discrepancies.append(extra)
+            trace.append(
+                "Deterministische Sicherung: "
+                f"nur {signals} Vergleichsfeld(er) vorhanden → "
+                "Status auf 'mismatch' gecappt."
+            )
+            status = "mismatch"
+
     log.info(
         "ref %d: classify → %s (conf=%.2f, workflow=%s)",
         idx, status, confidence, pending.workflow,
@@ -270,7 +311,7 @@ async def classify_result(state: GraphState) -> dict:
         confidence=confidence,
         workflow_used=pending.workflow,
         found_metadata=pending.found_metadata,
-        discrepancies=pending.discrepancies,
+        discrepancies=discrepancies,
         reasoning=reasoning,
         trace=trace,
     )

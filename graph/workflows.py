@@ -14,6 +14,7 @@ from services.external_apis import (
     ExternalAPIError,
     fetch_crossref_metadata,
     normalize_crossref,
+    normalize_doi,
 )
 from services.title_search import gather_title_candidates
 from services.url_fetcher import URLFetchError, fetch_url_metadata
@@ -25,9 +26,28 @@ log = logging.getLogger("referenzpruefer.workflows")
 async def doi_workflow(state: GraphState) -> dict:
     ref = state["raw_references"][state["current_index"]]
     idx = state["current_index"]
-    doi = (ref.doi or "").strip()
-    trace = [f"DOI-Workflow gestartet (DOI: {doi})"]
-    log.info("ref %d: DOI workflow — doi=%s", idx, doi)
+    raw = ref.doi or ""
+    doi = normalize_doi(raw)
+    trace: list[str] = []
+    if doi != raw.strip():
+        trace.append(f"DOI normalisiert: {raw!r} → {doi!r}")
+    trace.append(f"DOI-Workflow gestartet (DOI: {doi})")
+    log.info("ref %d: DOI workflow — raw=%r normalized=%s", idx, raw, doi)
+
+    if not doi.startswith("10."):
+        trace.append(
+            f"DOI {doi!r} entspricht nicht dem Muster 10.<Prefix>/… — Abbruch ohne Abruf."
+        )
+        log.info("ref %d: DOI %r is not a valid identifier — skipping fetch", idx, doi)
+        return {
+            "pending": Pending(
+                workflow="doi",
+                found_metadata=None,
+                discrepancies=[f"DOI {doi!r} ist kein gültiger Identifier."],
+                confidence=0.0,
+                trace=trace,
+            )
+        }
     try:
         message = await fetch_crossref_metadata(doi)
     except ExternalAPIError as e:

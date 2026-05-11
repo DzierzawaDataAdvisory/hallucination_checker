@@ -66,8 +66,8 @@ Browser auf <http://localhost:8000> öffnen, `.docx` hochladen.
 - ✅ LLM-basierte Klassifikation (`verified` / `mismatch` / `not_found` / `skipped`)
 - ✅ HTMX-Polling für Fortschrittsanzeige
 - ✅ SQLite-Checkpointer (Lauf wiederherstellbar)
-- ⏳ Markdown-Download des Berichts
-- ⏳ End-to-End-Tests (siehe [docs/E2E_TESTS.md](docs/E2E_TESTS.md))
+- ✅ Markdown-Download des Berichts (`/report/{id}/download`)
+- ⏳ Weitere End-to-End-Tests (siehe [docs/E2E_TESTS.md](docs/E2E_TESTS.md))
 
 Nur Quellen ohne DOI, URL **und** Titel werden mit Status `skipped` markiert
 (passiert in der Praxis selten — meist wenn der LLM-Extraktor an einer
