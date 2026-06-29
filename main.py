@@ -85,11 +85,12 @@ async def index(request: Request):
 
 @app.post("/verify")
 async def verify(request: Request, file: UploadFile = File(...)):
-    if not (file.filename or "").lower().endswith(".docx"):
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in (".docx", ".pdf"):
         return templates.TemplateResponse(
             request,
             "index.html",
-            {"error": "Bitte eine .docx-Datei hochladen."},
+            {"error": "Bitte eine .docx- oder .pdf-Datei hochladen."},
             status_code=400,
         )
 
@@ -124,8 +125,8 @@ async def verify(request: Request, file: UploadFile = File(...)):
         )
 
     job_id = str(uuid.uuid4())
-    docx_path = os.path.join(config.UPLOAD_DIR, f"{job_id}.docx")
-    with open(docx_path, "wb") as f:
+    upload_path = os.path.join(config.UPLOAD_DIR, f"{job_id}{ext}")
+    with open(upload_path, "wb") as f:
         f.write(data)
 
     _evict_old_jobs(request.app.state.jobs)
@@ -142,12 +143,12 @@ async def verify(request: Request, file: UploadFile = File(...)):
     }
 
     task = asyncio.create_task(
-        _run_graph_job(request.app, job_id, docx_path), name=f"job-{job_id}"
+        _run_graph_job(request.app, job_id, upload_path), name=f"job-{job_id}"
     )
     request.app.state.tasks[job_id] = task
     task.add_done_callback(lambda _t: request.app.state.tasks.pop(job_id, None))
 
-    log.info("job %s: queued, docx=%s (%d bytes)", job_id, docx_path, len(data))
+    log.info("job %s: queued, upload=%s (%d bytes)", job_id, upload_path, len(data))
     return RedirectResponse(f"/status/{job_id}", status_code=303)
 
 
@@ -274,12 +275,16 @@ _NODE_PHASES: dict[str, str] = {
 }
 
 
-async def _run_graph_job(app: FastAPI, job_id: str, docx_path: str) -> None:
-    """Drive the graph and stream progress into app.state.jobs[job_id]."""
+async def _run_graph_job(app: FastAPI, job_id: str, document_path: str) -> None:
+    """Drive the graph and stream progress into app.state.jobs[job_id].
+
+    `document_path` is a .docx or .pdf upload; the parse_docx node dispatches
+    on extension. The graph state key stays `docx_path` for schema stability.
+    """
     jobs = app.state.jobs
     graph = app.state.graph
     initial: dict[str, Any] = {
-        "docx_path": docx_path,
+        "docx_path": document_path,
         "literature_text": "",
         "raw_references": [],
         "results": [],
@@ -342,6 +347,6 @@ async def _run_graph_job(app: FastAPI, job_id: str, docx_path: str) -> None:
     finally:
         jobs[job_id]["finished_at"] = time.time()
         try:
-            os.unlink(docx_path)
+            os.unlink(document_path)
         except OSError:
             pass

@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m compileall -q tools/eval_models.py)",
+      "Bash(python -c \"import ast; ast.parse\\(open\\('tools/eval_models.py', encoding='utf-8'\\).read\\(\\)\\); print\\('parse ok'\\)\")",
+      "Bash(.venv/Scripts/python.exe *)"
+    ]
+  }
+}

@@ -4,7 +4,13 @@ from __future__ import annotations
 import pytest
 from pydantic import BaseModel, TypeAdapter
 
-from graph.llm import LLMJSONError, _extract_json_payload, _strip_fences, llm_json_call
+from graph.llm import (
+    LLMJSONError,
+    _extract_json_payload,
+    _strip_fences,
+    _strip_reasoning,
+    llm_json_call,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -19,6 +25,38 @@ from graph.llm import LLMJSONError, _extract_json_payload, _strip_fences, llm_js
 ])
 def test_strip_fences(text, expected):
     assert _strip_fences(text) == expected
+
+
+# ---------------------------------------------------------------------------
+# Reasoning-block stripping (thinking models: nemotron-cascade-2, qwen3, …)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text,expected", [
+    ('{"a": 1}', '{"a": 1}'),                                  # no think block
+    ('<think>reasoning</think>{"a": 1}', '{"a": 1}'),
+    ('<think>\nmulti\nline\n</think>\n[1, 2]', '[1, 2]'),
+    ('<think>weighing {fake: braces}</think>{"a": 1}', '{"a": 1}'),
+    ('reasoning leaked</think>{"a": 1}', '{"a": 1}'),          # stray closing tag
+])
+def test_strip_reasoning(text, expected):
+    assert _strip_reasoning(text) == expected
+
+
+def test_extract_payload_ignores_braces_inside_think_block():
+    """Braces inside the reasoning must not be mistaken for the JSON answer."""
+    text = '<think>The object should be {status: ok}</think>{"a": 1}'
+    assert _extract_json_payload(text) == '{"a": 1}'
+
+
+async def test_llm_call_parses_after_thinking_block(fake_llm):
+    fake = fake_llm(
+        '<think>Compare the metadata. Looks like a match.</think>\n'
+        '{"status": "verified", "confidence": 0.9}'
+    )
+    result = await llm_json_call("sys", "user", _Result)
+    assert result.status == "verified"
+    assert result.confidence == 0.9
+    assert len(fake.calls) == 1
 
 
 # ---------------------------------------------------------------------------

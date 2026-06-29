@@ -1,10 +1,17 @@
 """Runtime configuration. Read from env so dev (small model, low VRAM) and
-prod (qwen2.5:32b) share the same code.
+the deployment target share the same code.
+
+LLM_MODEL defaults to nemotron-cascade-2 (30B MoE / 3B active, 256K context,
+~24 GB — fits the ADA-class GPU on the deployment box). Low-VRAM dev machines
+override it via the LLM_MODEL env var (e.g. gemma4:e2b); see
+memory/dev_environment.md. The model may run in thinking or instruct mode —
+graph.llm strips reasoning blocks so JSON parsing works either way, but
+instruct mode is preferable for throughput.
 """
 import os
 
 LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "http://localhost:11434/v1")
-LLM_MODEL = os.environ.get("LLM_MODEL", "gemma4:e2b")
+LLM_MODEL = os.environ.get("LLM_MODEL", "nemotron-cascade-2")
 LLM_TEMPERATURE = float(os.environ.get("LLM_TEMPERATURE", "0.0"))
 LLM_API_KEY = os.environ.get("LLM_API_KEY", "not-needed")
 

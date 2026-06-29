@@ -5,7 +5,8 @@
     <div class="card-body">
         <h2 class="card-title">Abschlussarbeit prüfen</h2>
         <p class="text-slate-600">
-            Lade eine <code class="badge badge-ghost badge-sm">.docx</code>-Datei hoch. Die App extrahiert das Literaturverzeichnis,
+            Lade eine <code class="badge badge-ghost badge-sm">.docx</code>- oder
+            <code class="badge badge-ghost badge-sm">.pdf</code>-Datei hoch. Die App extrahiert das Literaturverzeichnis,
             prüft jede Quelle gegen öffentliche Metadaten-APIs (CrossRef, Semantic Scholar,
             OpenAlex, arXiv) und erstellt einen Verifikationsbericht.
         </p>
@@ -19,9 +20,9 @@
         <form action="/verify" method="post" enctype="multipart/form-data" class="flex flex-col gap-4 mt-4">
             <label class="form-control w-full">
                 <div class="label">
-                    <span class="label-text">DOCX-Datei auswählen</span>
+                    <span class="label-text">DOCX- oder PDF-Datei auswählen</span>
                 </div>
-                <input type="file" name="file" accept=".docx" required
+                <input type="file" name="file" accept=".docx,.pdf" required
                        class="file-input file-input-bordered file-input-primary w-full" />
             </label>
             <button type="submit" class="btn btn-primary self-start">Prüfung starten</button>

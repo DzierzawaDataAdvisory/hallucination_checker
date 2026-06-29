@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, TypeAdapter
 import config
 from graph.llm import LLMJSONError, llm_json_call
 from graph.state import GraphState, Pending, Reference, VerificationResult
-from services.docx_parser import extract_literature_section
+from services.document_parser import extract_bibliography
 
 
 log = logging.getLogger("referenzpruefer.nodes")
@@ -22,9 +22,11 @@ log = logging.getLogger("referenzpruefer.nodes")
 # ---------------------------------------------------------------------------
 
 async def parse_docx(state: GraphState) -> dict:
-    # python-docx is synchronous I/O; offload so it doesn't block the
-    # event loop on large theses.
-    text = await asyncio.to_thread(extract_literature_section, state["docx_path"])
+    # docx/pdf parsing is synchronous I/O; offload so it doesn't block the
+    # event loop on large theses. `docx_path` may point at a .docx or .pdf;
+    # the dispatcher picks the parser by extension (name kept for historical
+    # reasons / state-schema stability).
+    text = await asyncio.to_thread(extract_bibliography, state["docx_path"])
     log.info(
         "parse_docx: %d chars extracted from %s",
         len(text), state["docx_path"],

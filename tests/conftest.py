@@ -33,6 +33,40 @@ def make_docx(tmp_path):
     return _factory
 
 
+# --- PDF helpers ------------------------------------------------------------
+
+@pytest.fixture
+def make_pdf(tmp_path):
+    """Returns a function that writes a one-off .pdf. Pass a flat list of lines
+    for a single page, or a list-of-lists for multiple pages. Each line is
+    placed on its own row so the text layer extracts in reading order. Skips
+    the test if PyMuPDF isn't installed."""
+    fitz = pytest.importorskip("fitz")
+    counter = {"n": 0}
+
+    def _factory(pages) -> str:
+        if pages and all(isinstance(p, str) for p in pages):
+            pages = [pages]  # flat list of lines → single page
+        counter["n"] += 1
+        path = tmp_path / f"doc_{counter['n']}.pdf"
+        doc = fitz.open()
+        for page_lines in pages:
+            page = doc.new_page()
+            y = 72
+            for line in page_lines:
+                if line:
+                    page.insert_text((72, y), line, fontsize=11)
+                y += 16
+            if not page_lines:
+                # an empty page contributes no text layer (scanned-like)
+                pass
+        doc.save(str(path))
+        doc.close()
+        return str(path)
+
+    return _factory
+
+
 # --- Fake LLM ---------------------------------------------------------------
 
 class _FakeMessage:

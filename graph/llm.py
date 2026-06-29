@@ -4,11 +4,19 @@ Small local models (e.g. gemma3:4b) sometimes wrap JSON in ```json fences
 or emit a sentence of preamble despite the system prompt. The helper strips
 fences, finds the outermost JSON payload, validates against a Pydantic
 schema, and retries with a stricter follow-up message before giving up.
+
+Reasoning models (e.g. nemotron-cascade-2, qwen3, deepseek-r1) emit a
+``<think>…</think>`` block before the answer. When Ollama surfaces that block
+inside ``message.content`` rather than a separate field, the braces inside the
+reasoning would fool the outermost-JSON scan — so we strip think blocks first.
+Instruct (non-thinking) mode is still preferable for throughput, but this keeps
+parsing correct regardless of which mode the model runs in.
 """
 from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from typing import TypeVar
 
@@ -42,6 +50,23 @@ def get_llm() -> ChatOpenAI:
     return _llm
 
 
+# Well-formed reasoning block emitted before the answer by thinking models.
+_THINK_BLOCK = re.compile(r"<think\b[^>]*>.*?</think>", re.IGNORECASE | re.DOTALL)
+
+
+def _strip_reasoning(text: str) -> str:
+    """Remove ``<think>…</think>`` reasoning emitted by thinking models. The
+    JSON answer always follows the reasoning, never precedes it."""
+    cleaned = _THINK_BLOCK.sub("", text)
+    # Defensive: a stray closing tag with no matching open (truncated stream,
+    # or an opening tag the template swallowed) — keep only what follows the
+    # last </think>.
+    close = cleaned.lower().rfind("</think>")
+    if close != -1:
+        cleaned = cleaned[close + len("</think>"):]
+    return cleaned.strip()
+
+
 def _strip_fences(text: str) -> str:
     text = text.strip()
     if text.startswith("```"):
@@ -55,6 +80,7 @@ def _strip_fences(text: str) -> str:
 
 def _extract_json_payload(text: str) -> str:
     """Best-effort: locate the outermost JSON object/array in the response."""
+    text = _strip_reasoning(text)
     text = _strip_fences(text)
     first_obj = text.find("{")
     first_arr = text.find("[")
