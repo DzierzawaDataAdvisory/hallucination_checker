@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}{{ code }} · Referenzprüfer{% endblock %}
+{% block content %}
+<div class="errorpage stack">
+    <div class="errorpage__code">{{ code }}</div>
+    <h1 class="errorpage__title">{{ title }}</h1>
+    <p class="muted">{{ message }}</p>
+    <div class="actions actions--center mt-2">
+        <a href="/" class="btn btn-primary">Zur Startseite</a>
+    </div>
+</div>
+{% endblock %}

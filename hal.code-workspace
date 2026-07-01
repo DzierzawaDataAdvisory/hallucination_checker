@@ -1,0 +1,12 @@
+{
+	"folders": [
+		{
+			"path": ".."
+		},
+		{
+			"name": "hallucination_checker",
+			"path": "."
+		}
+	],
+	"settings": {}
+}

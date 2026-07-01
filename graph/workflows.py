@@ -204,6 +204,12 @@ _PICK_USER_TEMPLATE = """Wähle aus den Suchtreffern denjenigen, der am besten z
 Berücksichtige Titel (semantisch, nicht zeichengenau), Autoren und Jahr.
 Wenn keiner überzeugt, gib best_match_index = null zurück.
 
+Autoren-Vergleich (das Dokument folgt APA7): Ein abgekürzter Vorname ("Müller, A.")
+und der ausgeschriebene ("Müller, Anna") sind DIESELBE Person — keine Abweichung.
+Ebenso keine Abweichung: mit "et al." gekürzte Listen, abweichende Reihenfolge,
+diakritische Zeichen. Nur ein anderer Nachname oder ein falscher Initial zählt als
+Abweichung — nimm solche Formatunterschiede NICHT in "discrepancies" auf.
+
 Zu prüfende Referenz:
 {reference_json}
 
@@ -322,6 +328,9 @@ async def title_search_workflow(state: GraphState) -> dict:
         "ref %d: title-search picked idx=%d source=%s title=%r conf=%.2f",
         idx, pick.best_match_index, best.get("_source"), best.get("title"), pick.confidence,
     )
+
+    best = await _enrich_from_crossref(best, idx, trace)
+
     return {
         "pending": Pending(
             workflow="title_search",
@@ -331,6 +340,45 @@ async def title_search_workflow(state: GraphState) -> dict:
             trace=trace,
         )
     }
+
+
+async def _enrich_from_crossref(best: dict, idx: int, trace: list[str]) -> dict:
+    """Upgrade a chosen title-search candidate to CrossRef's authoritative
+    record via a DOI lookup.
+
+    Search hits from Semantic Scholar / OpenAlex / arXiv often carry thin or
+    abbreviated metadata (truncated authors, abbreviated venue, online-first
+    year, no publisher), which makes `classify_result` report false
+    discrepancies. When the pick has a DOI we fetch the canonical CrossRef
+    record and overlay its non-empty fields. Skipped when the pick already came
+    from CrossRef search (nothing to gain) or has no resolvable DOI. Lookup
+    failures are non-fatal — the original candidate is kept.
+    """
+    if best.get("_source") == "crossref":
+        return best
+    doi = normalize_doi(best.get("doi") or "")
+    if not doi.startswith("10."):
+        return best
+
+    try:
+        message = await fetch_crossref_metadata(doi)
+    except ExternalAPIError as e:
+        trace.append(f"CrossRef-Nachladung übersprungen (Abruf fehlgeschlagen): {e}")
+        log.info("ref %d: crossref enrichment failed for doi=%s — %s", idx, doi, e)
+        return best
+    if not message:
+        trace.append(f"CrossRef-Nachladung: DOI {doi} nicht auflösbar — Kandidat unverändert.")
+        return best
+
+    authoritative = normalize_crossref(message)
+    enriched = dict(best)
+    enriched.update({k: v for k, v in authoritative.items() if v is not None})
+    trace.append(
+        f"Metadaten via CrossRef-DOI-Lookup ({doi}) angereichert "
+        f"(Quelle: {best.get('_source', '?')} → crossref)."
+    )
+    log.info("ref %d: enriched pick from crossref doi=%s", idx, doi)
+    return enriched
 
 
 def _summarize_candidate(c: dict, idx: int) -> dict:

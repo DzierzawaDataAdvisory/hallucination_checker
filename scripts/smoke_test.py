@@ -103,23 +103,30 @@ async def run(docx_path: Path) -> dict:
                 "results": [],
                 "errors": [],
                 "current_index": 0,
-                "pending": None,
             }
             cfg = {
                 "configurable": {"thread_id": "smoke-test"},
-                "recursion_limit": 2000,
+                "recursion_limit": 200,
+                "max_concurrency": config.VERIFY_CONCURRENCY,
             }
 
-            seen_idx = -1
+            total = 0
+            done = 0
             final_state: dict | None = None
-            async for state in graph.astream(initial, config=cfg, stream_mode="values"):
-                final_state = state
-                refs = state.get("raw_references") or []
-                idx = state.get("current_index", 0)
-                if refs and idx != seen_idx and idx < len(refs):
-                    title = _truncate(refs[idx].title or refs[idx].raw_text, 60)
-                    print(f"  [{idx + 1}/{len(refs)}] {title}", flush=True)
-                    seen_idx = idx
+            # References fan out and finish concurrently, so print each
+            # verify_one completion from the "updates" stream (a cursor no
+            # longer advances). "values" gives us the total + final state.
+            async for kind, payload in graph.astream(
+                initial, config=cfg, stream_mode=["values", "updates"]
+            ):
+                if kind == "values":
+                    final_state = payload
+                    total = len(payload.get("raw_references") or []) or total
+                elif "verify_one" in payload:
+                    for r in (payload["verify_one"] or {}).get("results") or []:
+                        done += 1
+                        title = _truncate(r.reference.title or r.reference.raw_text, 60)
+                        print(f"  [{done}/{total}] {title}", flush=True)
             return final_state or {}
         finally:
             await conn.close()

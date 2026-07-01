@@ -1,16 +1,19 @@
 {% extends "base.html" %}
 {% block title %}Prüfung läuft · Referenzprüfer{% endblock %}
 {% block content %}
-<section class="card bg-base-100 shadow-sm max-w-2xl mx-auto">
-    <div class="card-body">
-        <h2 class="card-title">Prüfung läuft</h2>
-        <p class="text-sm text-slate-600">Die Seite aktualisiert sich automatisch. Du kannst sie offen lassen.</p>
+<section class="card" style="max-width: 680px; margin: 0 auto;">
+    <div class="card-body stack">
+        <div>
+            <h2 class="card-title">Prüfung läuft</h2>
+            <p class="muted small" style="margin-bottom:0;">
+                Die Seite aktualisiert sich automatisch alle 2&nbsp;Sekunden. Du kannst sie offen lassen.
+            </p>
+        </div>
 
         <div id="progress"
              hx-get="/status/{{ job_id }}/fragment"
              hx-trigger="load, every 2s"
-             hx-swap="outerHTML"
-             class="mt-4">
+             hx-swap="outerHTML">
             {% include "status_fragment.html" %}
         </div>
     </div>

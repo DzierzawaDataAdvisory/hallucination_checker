@@ -20,10 +20,25 @@ MAX_API_RETRIES = int(os.environ.get("MAX_API_RETRIES", "3"))
 API_TIMEOUT_SECONDS = float(os.environ.get("API_TIMEOUT_SECONDS", "10"))
 LLM_JSON_MAX_RETRIES = int(os.environ.get("LLM_JSON_MAX_RETRIES", "2"))
 
+# How many references the graph verifies concurrently. Each reference runs an
+# independent workflow (+ 1–2 LLM calls) via a LangGraph Send fan-out; this is
+# the top-level `max_concurrency` passed to the graph run, so it caps how many
+# per-reference workers (and thus simultaneous LLM/API calls) are in flight.
+# 1 reproduces the old strictly-sequential behaviour. The sweet spot depends on
+# whether the local LLM server batches requests (Ollama with OLLAMA_NUM_PARALLEL
+# > 1, or vLLM): 4 gives a solid speedup while keeping outbound API load and the
+# per-slot context window sane.
+VERIFY_CONCURRENCY = max(1, int(os.environ.get("VERIFY_CONCURRENCY", "4")))
+
 USER_AGENT = "ReferenzPruefer/1.0 (lokale Abschlussarbeitspruefung)"
 
 DOI_API_URL = "https://doi.org/{doi}"
 CROSSREF_API_URL = "https://api.crossref.org/works/{doi}"
+# Bibliographic search endpoint (query.bibliographic) — used by the title-search
+# workflow. CrossRef is the authoritative index for publisher DOIs (ACM, IEEE,
+# Springer, Elsevier), which Semantic Scholar / OpenAlex / arXiv often rank
+# poorly or miss entirely.
+CROSSREF_SEARCH_URL = "https://api.crossref.org/works"
 SEMANTIC_SCHOLAR_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
 OPENALEX_URL = "https://api.openalex.org/works"
 ARXIV_URL = "http://export.arxiv.org/api/query"
@@ -38,6 +53,18 @@ UPLOAD_DIR = os.environ.get("UPLOAD_DIR", "uploads")
 PDF_PARSER = os.environ.get("PDF_PARSER", "text").lower()
 
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
+
+# Live LLM output in the status UI. When on, llm_json_call streams (astream)
+# instead of one-shot ainvoke and pushes each delta to a per-job sink so the
+# browser can show the model's reasoning (thinking mode) or the answer forming
+# (instruct mode) live. Default off: streaming forces the slower thinking mode
+# on some models and the extra bookkeeping isn't free — keep the throughput
+# path (ainvoke) untouched unless a reader actually wants to watch.
+SHOW_LLM_OUTPUT = os.environ.get("SHOW_LLM_OUTPUT", "0").lower() in ("1", "true", "yes", "on")
+# Rolling cap on the live-output buffer held per job (chars). The box shows the
+# tail of the current LLM call; older text scrolls out so a long reasoning
+# stream can't grow app.state.jobs unboundedly.
+LLM_OUTPUT_BUFFER_CHARS = int(os.environ.get("LLM_OUTPUT_BUFFER_CHARS", "8000"))
 
 # Hard caps on incoming/outgoing payloads so a single bad input can't OOM
 # the process. 50 MB upload is generous for theses; 5 MB HTML covers all
@@ -64,4 +91,5 @@ def run_config_snapshot() -> dict:
         "max_api_retries": MAX_API_RETRIES,
         "llm_json_max_retries": LLM_JSON_MAX_RETRIES,
         "pdf_parser": PDF_PARSER,
+        "verify_concurrency": VERIFY_CONCURRENCY,
     }

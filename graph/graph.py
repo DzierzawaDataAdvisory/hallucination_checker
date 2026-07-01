@@ -1,20 +1,23 @@
 """Graph wiring. Compilation with a checkpointer happens in main.py's
-lifespan so the saver's connection lifecycle is bound to the FastAPI app."""
+lifespan so the saver's connection lifecycle is bound to the FastAPI app.
+
+Topology is a map-reduce: parse → extract → (fan out one `verify_one` per
+reference, run concurrently) → aggregate. `verify_one` internally does the
+route → workflow → classify that the old sequential loop spread across separate
+nodes; see graph/nodes.py:verify_one.
+"""
 from __future__ import annotations
 
 from langgraph.graph import END, START, StateGraph
 
 from graph.nodes import (
     aggregate_results,
-    classify_result,
     extract_references,
+    fan_out_references,
     parse_docx,
-    route_decision,
-    skip_node,
-    verification_router_node,
+    verify_one,
 )
 from graph.state import GraphState
-from graph.workflows import doi_workflow, title_search_workflow, url_workflow
 
 
 def build_graph() -> StateGraph:
@@ -22,33 +25,22 @@ def build_graph() -> StateGraph:
 
     builder.add_node("parse_docx", parse_docx)
     builder.add_node("extract_references", extract_references)
-    builder.add_node("verification_router", verification_router_node)
-    builder.add_node("workflow_doi", doi_workflow)
-    builder.add_node("workflow_url", url_workflow)
-    builder.add_node("workflow_title", title_search_workflow)
-    builder.add_node("skip_node", skip_node)
-    builder.add_node("classify_result", classify_result)
+    builder.add_node("verify_one", verify_one)
     builder.add_node("aggregate_results", aggregate_results)
 
     builder.add_edge(START, "parse_docx")
     builder.add_edge("parse_docx", "extract_references")
-    builder.add_edge("extract_references", "verification_router")
+    # Fan out: one parallel verify_one per reference (or straight to aggregate
+    # when there are none). The path_map lets fan_out_references return either a
+    # list of Send objects or the plain "aggregate_results" node name.
     builder.add_conditional_edges(
-        "verification_router",
-        route_decision,
-        {
-            "doi": "workflow_doi",
-            "url": "workflow_url",
-            "title": "workflow_title",
-            "skip": "skip_node",
-            "done": "aggregate_results",
-        },
+        "extract_references",
+        fan_out_references,
+        ["verify_one", "aggregate_results"],
     )
-    builder.add_edge("workflow_doi", "classify_result")
-    builder.add_edge("workflow_url", "classify_result")
-    builder.add_edge("workflow_title", "classify_result")
-    builder.add_edge("classify_result", "verification_router")
-    builder.add_edge("skip_node", "verification_router")
+    # Fan in: aggregate_results runs exactly once, after every verify_one branch
+    # of the super-step has completed (barrier edge).
+    builder.add_edge("verify_one", "aggregate_results")
     builder.add_edge("aggregate_results", END)
 
     return builder

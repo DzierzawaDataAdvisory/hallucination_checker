@@ -98,24 +98,28 @@ async def _run_graph(input_path: str) -> dict:
                 "results": [],
                 "errors": [],
                 "current_index": 0,
-                "pending": None,
             }
             cfg = {
                 "configurable": {"thread_id": "eval-matrix"},
-                "recursion_limit": 2000,
+                "recursion_limit": 200,
+                "max_concurrency": config.VERIFY_CONCURRENCY,
             }
 
             refs_total = 0
-            seen_idx = -1
+            done = 0
             final_state: dict | None = None
-            async for state in graph.astream(initial, config=cfg, stream_mode="values"):
-                final_state = state
-                refs = state.get("raw_references") or []
-                refs_total = len(refs)
-                idx = state.get("current_index", 0)
-                if refs and idx != seen_idx and idx < refs_total:
-                    seen_idx = idx
-                    print(f"      ref {idx + 1}/{refs_total}", end="\r", flush=True)
+            # Fan-out: count verify_one completions from the "updates" stream
+            # (references finish concurrently, out of order) for the progress
+            # readout; "values" carries the total and the final state.
+            async for kind, payload in graph.astream(
+                initial, config=cfg, stream_mode=["values", "updates"]
+            ):
+                if kind == "values":
+                    final_state = payload
+                    refs_total = len(payload.get("raw_references") or []) or refs_total
+                elif "verify_one" in payload:
+                    done += len((payload["verify_one"] or {}).get("results") or [])
+                    print(f"      ref {done}/{refs_total}", end="\r", flush=True)
             print(" " * 30, end="\r")  # clear the progress line
             return final_state or {}
         finally:

@@ -4,12 +4,14 @@ from __future__ import annotations
 import pytest
 from pydantic import BaseModel, TypeAdapter
 
+import config
 from graph.llm import (
     LLMJSONError,
     _extract_json_payload,
     _strip_fences,
     _strip_reasoning,
     llm_json_call,
+    set_output_sink,
 )
 
 
@@ -148,6 +150,70 @@ async def test_raises_after_exhausting_retries(fake_llm):
     with pytest.raises(LLMJSONError):
         # Default max_retries = 2 → 3 attempts total
         await llm_json_call("sys", "user", _Result, max_retries=2)
+
+
+# ---------------------------------------------------------------------------
+# Live-output streaming (SHOW_LLM_OUTPUT): reasoning + answer reach the sink
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def streaming_enabled(monkeypatch):
+    """Turn on SHOW_LLM_OUTPUT and guarantee the ContextVar sink is cleared
+    afterwards so it can't leak into other tests."""
+    monkeypatch.setattr(config, "SHOW_LLM_OUTPUT", True)
+    yield
+    set_output_sink(None)
+
+
+async def test_streaming_forwards_reasoning_and_answer_to_sink(fake_llm, streaming_enabled):
+    fake = fake_llm(
+        '<think>Compare the metadata, looks like a match.</think>'
+        '{"status": "verified", "confidence": 0.9}'
+    )
+    events: list[tuple[str, str]] = []
+    set_output_sink(lambda delta, kind: events.append((kind, delta)))
+
+    result = await llm_json_call("sys", "user", _Result)
+
+    assert result.status == "verified"
+    assert len(fake.calls) == 1
+    kinds = [k for k, _ in events]
+    assert kinds[0] == "reset"                       # box cleared first
+    assert "reasoning" in kinds                       # thinking prose forwarded
+    assert "answer" in kinds                          # response tokens forwarded
+    reasoning = "".join(d for k, d in events if k == "reasoning")
+    answer = "".join(d for k, d in events if k == "answer")
+    assert "looks like a match" in reasoning
+    assert answer == '{"status": "verified", "confidence": 0.9}'
+
+
+async def test_streaming_resets_box_on_each_retry(fake_llm, streaming_enabled):
+    fake_llm("not json", '{"status": "verified", "confidence": 0.5}')
+    resets = {"n": 0}
+
+    def sink(delta: str, kind: str) -> None:
+        if kind == "reset":
+            resets["n"] += 1
+
+    set_output_sink(sink)
+    result = await llm_json_call("sys", "user", _Result)
+
+    assert result.confidence == 0.5
+    assert resets["n"] == 2  # one reset per attempt (initial + retry)
+
+
+async def test_no_streaming_when_flag_off(fake_llm):
+    """With SHOW_LLM_OUTPUT off, a registered sink is never invoked and the
+    one-shot ainvoke path is used."""
+    fake_llm('{"status": "verified", "confidence": 0.9}')
+    events: list = []
+    set_output_sink(lambda delta, kind: events.append((kind, delta)))
+    try:
+        result = await llm_json_call("sys", "user", _Result)
+    finally:
+        set_output_sink(None)
+    assert result.status == "verified"
+    assert events == []
 
 
 async def test_supports_type_adapter_for_lists(fake_llm):

@@ -1,0 +1,18 @@
+{#- Terminal poll response: no hx-trigger, so HTMX swaps this in and stops
+    polling. Returned with HTTP 200 (not 404) so HTMX performs the swap. -#}
+<div id="progress" class="stack">
+    <div class="alert alert--warn" role="alert">
+        <svg class="alert__icon" width="18" height="18" viewBox="0 0 24 24" fill="none"
+             stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>
+            <path d="M12 9v4M12 17h.01"/>
+        </svg>
+        <div class="alert__body">
+            <strong>Prüfauftrag nicht mehr im Server-Speicher</strong>
+            Der Server wurde vermutlich neu gestartet oder der Auftrag stammt aus einer früheren Sitzung.
+        </div>
+    </div>
+    <div class="actions">
+        <a href="/" class="btn btn-primary btn-sm">Neue Prüfung starten</a>
+    </div>
+</div>

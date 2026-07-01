@@ -219,8 +219,12 @@ async def test_title_search_picks_best_candidate(monkeypatch):
             discrepancies=[], reasoning="passt",
         )
 
+    async def no_enrich(doi):  # picked candidate has a DOI → keep lookup hermetic
+        return None
+
     monkeypatch.setattr(workflows, "gather_title_candidates", fake_gather)
     monkeypatch.setattr(workflows, "_pick_best_candidate", fake_pick)
+    monkeypatch.setattr(workflows, "fetch_crossref_metadata", no_enrich)
 
     ref = Reference(raw_text="...", title="Eine Studie über Etwas", year=2021)
     out = await workflows.title_search_workflow(_state(ref))
@@ -230,6 +234,113 @@ async def test_title_search_picks_best_candidate(monkeypatch):
     assert pending.found_metadata is not None
     assert pending.found_metadata["title"] == "Eine Studie über Etwas"
     assert pending.confidence == 0.92
+
+
+# ---------------------------------------------------------------------------
+# CrossRef DOI-lookup enrichment of the chosen candidate (_enrich_from_crossref)
+# ---------------------------------------------------------------------------
+
+async def test_pick_prompt_carries_apa7_name_rule(monkeypatch):
+    """The candidate-picker prompt must tell the LLM not to treat an APA7
+    initial vs. spelled-out given name as a discrepancy."""
+    seen = {}
+
+    async def capture_llm(system, user, schema, max_retries=None):
+        seen["user"] = user
+        return schema(best_match_index=0, confidence=0.9,
+                      discrepancies=[], reasoning="ok")
+
+    monkeypatch.setattr(workflows, "llm_json_call", capture_llm)
+
+    ref = Reference(raw_text="...", title="Foo", authors=["Müller, A."])
+    await workflows._pick_best_candidate(ref, _stub_candidates())
+
+    prompt = seen["user"]
+    assert "APA7" in prompt
+    assert "DIESELBE Person" in prompt
+
+
+async def test_enrich_overlays_authoritative_fields(monkeypatch):
+    """A thin S2 pick with a DOI is upgraded with CrossRef's fuller record,
+    while its _source, url and _alternates are preserved."""
+    calls = []
+
+    async def fake_meta(doi):
+        calls.append(doi)
+        return {
+            "title": ["Eine Studie über Etwas"],
+            "container-title": ["Journal X (Full Name)"],
+            "publisher": "Publisher of Record",
+            "issued": {"date-parts": [[2021, 3]]},
+            "author": [{"family": "Müller", "given": "Anna"}],
+            "DOI": "10.1/foo",
+            "volume": "12",
+            "page": "1-30",
+        }
+
+    monkeypatch.setattr(workflows, "fetch_crossref_metadata", fake_meta)
+
+    best = {
+        "title": "Eine Studie über Etwas", "authors": ["Müller, A."],
+        "year": 2021, "doi": "10.1/foo", "container_title": "J. X",
+        "publisher": None, "url": "https://example.com/1", "type": None,
+        "_source": "semantic_scholar", "_alternates": [{"index": 1}],
+    }
+    trace: list[str] = []
+    out = await workflows._enrich_from_crossref(best, 0, trace)
+
+    assert calls == ["10.1/foo"]
+    assert out["container_title"] == "Journal X (Full Name)"  # abbrev → full
+    assert out["publisher"] == "Publisher of Record"          # None → filled
+    assert out["authors"] == ["Müller, Anna"]                  # authoritative
+    assert out["_source"] == "semantic_scholar"               # tag preserved
+    assert out["url"] == "https://example.com/1"              # kept (CrossRef has none)
+    assert out["_alternates"] == [{"index": 1}]               # kept
+    assert any("angereichert" in t for t in trace)
+
+
+async def test_enrich_skips_crossref_source(monkeypatch):
+    async def fail(doi):  # must not be called
+        raise AssertionError("crossref pick should not be re-fetched")
+
+    monkeypatch.setattr(workflows, "fetch_crossref_metadata", fail)
+    best = {"doi": "10.1/foo", "_source": "crossref"}
+    out = await workflows._enrich_from_crossref(best, 0, [])
+    assert out is best
+
+
+async def test_enrich_skips_without_resolvable_doi(monkeypatch):
+    async def fail(doi):
+        raise AssertionError("no DOI to look up")
+
+    monkeypatch.setattr(workflows, "fetch_crossref_metadata", fail)
+    best = {"doi": None, "_source": "arxiv"}
+    out = await workflows._enrich_from_crossref(best, 0, [])
+    assert out is best
+
+
+async def test_enrich_survives_lookup_failure(monkeypatch):
+    async def boom(doi):
+        raise workflows.ExternalAPIError("CrossRef down")
+
+    monkeypatch.setattr(workflows, "fetch_crossref_metadata", boom)
+    best = {"doi": "10.1/foo", "_source": "openalex", "title": "keep me"}
+    trace: list[str] = []
+    out = await workflows._enrich_from_crossref(best, 0, trace)
+    assert out is best
+    assert any("fehlgeschlagen" in t for t in trace)
+
+
+async def test_enrich_notes_unresolvable_doi(monkeypatch):
+    async def not_found(doi):
+        return None
+
+    monkeypatch.setattr(workflows, "fetch_crossref_metadata", not_found)
+    best = {"doi": "10.1/foo", "_source": "openalex", "title": "keep me"}
+    trace: list[str] = []
+    out = await workflows._enrich_from_crossref(best, 0, trace)
+    assert out is best
+    assert any("nicht auflösbar" in t for t in trace)
 
 
 async def test_title_search_rejects_below_threshold(monkeypatch):

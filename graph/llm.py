@@ -14,11 +14,12 @@ parsing correct regardless of which mode the model runs in.
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import re
 import time
-from typing import TypeVar
+from typing import Callable, TypeVar
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
@@ -29,6 +30,26 @@ import config
 
 log = logging.getLogger("referenzpruefer.llm")
 T = TypeVar("T")
+
+# Sink for live LLM output, keyed to the running job via a ContextVar so
+# concurrent jobs stay isolated (each asyncio task gets its own context copy).
+# Note: within a single job the parallel verify_one workers inherit the SAME
+# sink (one shared per-job box), so their streams would interleave — main.py
+# therefore forces concurrency to 1 while SHOW_LLM_OUTPUT is on.
+# The callback receives (delta, kind) where kind is "reasoning" (thinking-mode
+# prose), "answer" (the response tokens forming), or "reset" (new LLM call —
+# clear the box). None → discard, and llm_json_call stays on the ainvoke path.
+OutputSink = Callable[[str, str], None]
+_output_sink: contextvars.ContextVar[OutputSink | None] = contextvars.ContextVar(
+    "llm_output_sink", default=None
+)
+
+
+def set_output_sink(sink: OutputSink | None) -> None:
+    """Register (or clear) the live-output callback for the current task.
+    Must be called from inside the job's coroutine so the ContextVar write
+    lands in that task's isolated context."""
+    _output_sink.set(sink)
 
 
 class LLMJSONError(RuntimeError):
@@ -96,6 +117,28 @@ def _extract_json_payload(text: str) -> str:
     return text[start : end + 1]
 
 
+async def _stream_call(llm: ChatOpenAI, messages: list, sink: OutputSink) -> str:
+    """Stream one completion, forwarding each delta to `sink`, and return the
+    full accumulated text (same value ainvoke would have produced).
+
+    Reasoning surfaces one of two ways depending on the server: inline as a
+    ``<think>…</think>`` span in ``content`` (Ollama's default for nemotron),
+    or as a separate ``reasoning_content`` delta in ``additional_kwargs``
+    (vLLM). We forward both — the live box shows whatever the model emits —
+    while only ``content`` is accumulated for the downstream JSON parse."""
+    parts: list[str] = []
+    async for chunk in llm.astream(messages):
+        extra = getattr(chunk, "additional_kwargs", None) or {}
+        reasoning = extra.get("reasoning_content")
+        if reasoning:
+            sink(reasoning, "reasoning")
+        delta = chunk.content if isinstance(chunk.content, str) else ""
+        if delta:
+            parts.append(delta)
+            sink(delta, "answer")
+    return "".join(parts)
+
+
 async def llm_json_call(
     system_prompt: str,
     user_prompt: str,
@@ -109,6 +152,7 @@ async def llm_json_call(
     )
 
     llm = get_llm()
+    sink = _output_sink.get() if config.SHOW_LLM_OUTPUT else None
     messages = [
         SystemMessage(content=system_prompt),
         HumanMessage(content=user_prompt),
@@ -117,9 +161,13 @@ async def llm_json_call(
 
     for attempt in range(max_retries + 1):
         started = time.monotonic()
-        response = await llm.ainvoke(messages)
+        if sink is not None:
+            sink("", "reset")  # clear the box for this (re)try
+            text = await _stream_call(llm, messages, sink)
+        else:
+            response = await llm.ainvoke(messages)
+            text = response.content if isinstance(response.content, str) else str(response.content)
         elapsed = time.monotonic() - started
-        text = response.content if isinstance(response.content, str) else str(response.content)
         payload = _extract_json_payload(text)
         try:
             data = json.loads(payload)

@@ -219,6 +219,42 @@ async def test_classify_handles_llm_failure_gracefully(monkeypatch):
     assert "LLM-Klassifikation fehlgeschlagen" in result.reasoning
 
 
+async def test_classify_prompt_carries_apa7_name_rule(monkeypatch):
+    """The classify prompt must instruct the LLM that an APA7 initial
+    ("Müller, A.") and the spelled-out name ("Müller, Anna") are the same
+    person — otherwise small models flag the format difference as a mismatch.
+    Both spellings must reach the model so it can apply the rule."""
+    seen = {}
+
+    async def capture_llm(system, user, schema, max_retries=None):
+        seen["user"] = user
+        return schema(status="verified", final_confidence=0.95, reasoning="passt")
+
+    monkeypatch.setattr(nodes, "llm_json_call", capture_llm)
+
+    ref = Reference(raw_text="...", doi="10.1/x", title="X", year=2020,
+                    authors=["Müller, A."])
+    state = {
+        "current_index": 0,
+        "raw_references": [ref],
+        "pending": Pending(
+            workflow="doi",
+            found_metadata={"title": "X", "year": 2020,
+                            "authors": ["Müller, Anna"], "doi": "10.1/x"},
+            discrepancies=[],
+            confidence=1.0,
+        ),
+    }
+    out = await classify_result(state)
+
+    prompt = seen["user"]
+    assert "APA7" in prompt
+    assert "KEINE Abweichung" in prompt
+    assert "Müller, A." in prompt        # reference initial present
+    assert "Müller, Anna" in prompt      # full name from metadata present
+    assert out["results"][0].status == "verified"
+
+
 async def test_classify_clamps_invalid_status_to_mismatch(monkeypatch):
     async def fake_llm(system, user, schema, max_retries=None):
         return schema(status="something-else", final_confidence=0.7, reasoning="...")

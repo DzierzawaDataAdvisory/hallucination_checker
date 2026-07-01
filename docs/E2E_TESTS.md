@@ -13,9 +13,9 @@ the FastAPI routes, the lifespan + checkpointer, and the HTMX polling flow.
 
 ## 1. Graph: full happy path with mixed routing
 
-**Covers:** `parse_docx → extract_references → router → workflow_doi /
-workflow_url / skip_node → classify_result → aggregate_results`, including
-the `current_index` loop and the per-reference reducer on `results`.
+**Covers:** `parse_docx → extract_references → fan out one `verify_one` per
+reference (route → workflow → classify) → aggregate_results`, including the
+concurrent Send fan-out and the order-restoring `_merge_results` reducer.
 
 **Fakes:**
 - `graph.nodes.llm_json_call` — return canned extraction output (mix of
@@ -30,11 +30,14 @@ the `current_index` loop and the per-reference reducer on `results`.
 **Asserts:**
 - `summary` counts match (e.g., 3 verified, 1 mismatch, 1 skipped).
 - Each `VerificationResult.workflow_used` matches its routing.
-- `current_index` ends equal to `len(raw_references)`.
+- `len(results) == len(raw_references)` and `[r.source_index for r in results]`
+  is `0..N-1` — the reducer restores document order despite out-of-order
+  fan-in. (The fake LLM must route by prompt content, not call order, since
+  the concurrent workers interleave their calls nondeterministically.)
 
-**Why it matters:** route decisions, the loop, the reducer, and node-to-node
-state contracts only break when they run together. Unit tests for each
-node won't catch a wiring mistake.
+**Why it matters:** route decisions, the fan-out, the order-restoring reducer,
+and node-to-node state contracts only break when they run together. Unit tests
+for each node won't catch a wiring mistake.
 
 ---
 
