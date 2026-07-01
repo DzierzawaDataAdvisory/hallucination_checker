@@ -56,8 +56,10 @@ pytest                                  # full suite (184 tests, ~3s)
 pytest -k docx                          # subset by name
 pytest tests/test_url_fetcher.py -v     # one file, verbose
 python -m compileall -q config.py main.py graph services tests   # syntax check without running
-python scripts/compare_pdf_parsers.py thesis.pdf   # A/B the two PDF engines (text vs md) on one file
+python scripts/compare_pdf_parsers.py thesis.pdf   # A/B the two PDF engines (text vs md), extraction only, no LLM
 PDF_PARSER=md uvicorn main:app --reload            # run the app on the PyMuPDF4LLM engine
+python -m tools.eval_models --models gemma4:e2b nemotron-3-nano:4b --runs 2   # offline: benchmark models at the 3 LLM call sites
+python scripts/eval_matrix.py thesis.pdf --models nemotron-cascade-2 gemma4:12b-it-qat --parsers text md   # e2e grid: {engine} x {model}, full graph + live APIs
 ```
 
 A local LLM must be reachable at `LLM_BASE_URL` (default `http://localhost:11434/v1`) with the model in `LLM_MODEL` already pulled. The `.venv\Scripts\python.exe` path is what to use on Windows; activate with `.venv\Scripts\activate`.
