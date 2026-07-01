@@ -31,6 +31,12 @@ ARXIV_URL = "http://export.arxiv.org/api/query"
 CHECKPOINT_DB_PATH = os.environ.get("CHECKPOINT_DB_PATH", "checkpoints.db")
 UPLOAD_DIR = os.environ.get("UPLOAD_DIR", "uploads")
 
+# PDF text-extraction engine: "text" (PyMuPDF plain reading-order text layer,
+# services/pdf_parser.py) or "md" (PyMuPDF4LLM structured Markdown,
+# services/pdf_parser_md.py). Lets the two be A/B compared without code changes;
+# recorded in run_config_snapshot so a report says which engine produced it.
+PDF_PARSER = os.environ.get("PDF_PARSER", "text").lower()
+
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
 
 # Hard caps on incoming/outgoing payloads so a single bad input can't OOM
@@ -57,4 +63,5 @@ def run_config_snapshot() -> dict:
         "fuzzy_match_threshold": FUZZY_MATCH_THRESHOLD,
         "max_api_retries": MAX_API_RETRIES,
         "llm_json_max_retries": LLM_JSON_MAX_RETRIES,
+        "pdf_parser": PDF_PARSER,
     }

@@ -24,6 +24,7 @@ Local web app to verify bibliographies in academic theses. User uploads a `.docx
 - **`pending.found_metadata` is the unified workflow-output contract.** Both DOI and URL workflows produce the same flat shape (`title`, `authors`, `year`, `publisher`, `container_title`, `doi`, `url`, `type`); `classify_result` doesn't need to know which workflow ran. New workflows must conform to this shape.
 - **HTMX polling, not WebSockets.** Browser polls `/status/{job_id}/fragment` every 2s. `_run_graph_job` ([main.py](main.py)) consumes `graph.astream(stream_mode="values")` and writes `current_index` + current ref title into a process-local `app.state.jobs` dict. On completion, the fragment endpoint sets `HX-Redirect` to navigate to `/report/{job_id}`.
 - **AsyncSqliteSaver checkpointer** (`checkpoints.db`) is bound to the FastAPI lifespan in [main.py](main.py) — `aiosqlite.connect(...)` + `AsyncSqliteSaver(conn).setup()` rather than the spec's `from_conn_string` context manager (the latter doesn't fit cleanly with FastAPI's lifespan).
+- **Two interchangeable PDF extraction engines, one contract.** [services/document_parser.py](services/document_parser.py) dispatches `.pdf` by the `PDF_PARSER` env var to one of two parsers that expose the *same* `extract_literature_section(path) -> str`: `text` (default) → [services/pdf_parser.py](services/pdf_parser.py), PyMuPDF's plain reading-order text layer; `md` → [services/pdf_parser_md.py](services/pdf_parser_md.py), PyMuPDF4LLM structured Markdown flattened back to plain lines. Both share the downstream `find_literature_section` + `_clean_bibliography_body`, so the engine is the *only* variable — this is a deliberate A/B setup (`PDF_PARSER` is recorded in `run_config_snapshot`). The `md` engine reflows wrapped citations onto one line each (good for the extractor) but its de-hyphenation can drop real compound hyphens, and it emits inline HTML (`<u>`, `<mark>`) that the flattener strips. `pymupdf4llm` is an optional dep (pulls numpy/onnxruntime) — imported lazily so it only loads when `PDF_PARSER=md` actually runs.
 
 ## Non-obvious implementation rules (from the spec)
 
@@ -55,6 +56,8 @@ pytest                                  # full suite (~70 unit tests, 1.3s)
 pytest -k docx                          # subset by name
 pytest tests/test_url_fetcher.py -v     # one file, verbose
 python -m compileall -q config.py main.py graph services tests   # syntax check without running
+python scripts/compare_pdf_parsers.py thesis.pdf   # A/B the two PDF engines (text vs md) on one file
+PDF_PARSER=md uvicorn main:app --reload            # run the app on the PyMuPDF4LLM engine
 ```
 
 A local LLM must be reachable at `LLM_BASE_URL` (default `http://localhost:11434/v1`) with the model in `LLM_MODEL` already pulled. The `.venv\Scripts\python.exe` path is what to use on Windows; activate with `.venv\Scripts\activate`.

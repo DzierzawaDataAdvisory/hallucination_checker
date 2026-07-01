@@ -67,6 +67,37 @@ def make_pdf(tmp_path):
     return _factory
 
 
+@pytest.fixture
+def make_structured_pdf(tmp_path):
+    """Writes a one-off .pdf with real font hierarchy so PyMuPDF4LLM's
+    heading detection fires (a large-font line becomes `# heading`). Pass a
+    list of (kind, text) pairs where kind is 'heading' or 'body'. Skips the
+    test if PyMuPDF or pymupdf4llm is missing."""
+    fitz = pytest.importorskip("fitz")
+    pytest.importorskip("pymupdf4llm")
+    counter = {"n": 0}
+
+    def _factory(blocks) -> str:
+        counter["n"] += 1
+        path = tmp_path / f"structured_{counter['n']}.pdf"
+        doc = fitz.open()
+        page = doc.new_page()
+        y = 72
+        for kind, text in blocks:
+            if kind == "heading":
+                y += 24  # extra gap above headings so they read as a block
+                page.insert_text((72, y), text, fontsize=20)
+                y += 32
+            else:
+                page.insert_text((72, y), text, fontsize=11)
+                y += 20
+        doc.save(str(path))
+        doc.close()
+        return str(path)
+
+    return _factory
+
+
 # --- Fake LLM ---------------------------------------------------------------
 
 class _FakeMessage:

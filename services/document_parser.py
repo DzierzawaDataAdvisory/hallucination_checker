@@ -23,7 +23,11 @@ def extract_bibliography(path: str) -> str:
         from services.docx_parser import extract_literature_section
         return extract_literature_section(path)
     if ext == ".pdf":
-        from services.pdf_parser import extract_literature_section
+        from config import PDF_PARSER
+        if PDF_PARSER == "md":
+            from services.pdf_parser_md import extract_literature_section
+        else:
+            from services.pdf_parser import extract_literature_section
         return extract_literature_section(path)
     raise LiteratureSectionNotFound(
         f"Nicht unterstütztes Dateiformat: {ext or '(keine Endung)'}. "
