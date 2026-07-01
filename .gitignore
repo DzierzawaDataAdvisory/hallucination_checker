@@ -6,6 +6,9 @@ venv/
 checkpoints.db
 checkpoints.db-*
 uploads/
+
+# Personal thesis PDFs used as local test input — never commit
+data/*.pdf
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
