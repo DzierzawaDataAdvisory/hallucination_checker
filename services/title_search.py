@@ -17,6 +17,7 @@ from typing import Any, Optional
 import httpx
 
 import config
+from services.external_apis import normalize_crossref
 
 
 log = logging.getLogger("referenzpruefer.title_search")
@@ -43,6 +44,9 @@ async def gather_title_candidates(
     coros = [
         fetch_semantic_scholar(title),
         fetch_openalex(title),
+        # CrossRef covers all publication types (books included), so — unlike
+        # arXiv — it is queried regardless of ref_type.
+        fetch_crossref_search(title),
     ]
     if ref_type in {"article", "conference", "unknown"}:
         coros.append(fetch_arxiv(title))
@@ -62,15 +66,23 @@ async def gather_title_candidates(
 
 _s2_last_call: float = 0.0
 _S2_MIN_INTERVAL = 0.5
+# Serializes the throttle gate. Under the Send fan-out several title-search
+# workers can call Semantic Scholar concurrently; without the lock they would
+# all read the same `_s2_last_call`, sleep the same amount, and fire together —
+# defeating the 1–2 req/s limit. Holding the lock across the sleep spaces the
+# calls out. Created at import (bound to the running loop on first use); no test
+# exercises the live throttle (fetch_semantic_scholar is always mocked).
+_s2_lock = asyncio.Lock()
 
 
 async def _throttle_semantic_scholar() -> None:
     global _s2_last_call
-    now = time.monotonic()
-    wait = _S2_MIN_INTERVAL - (now - _s2_last_call)
-    if wait > 0:
-        await asyncio.sleep(wait)
-    _s2_last_call = time.monotonic()
+    async with _s2_lock:
+        now = time.monotonic()
+        wait = _S2_MIN_INTERVAL - (now - _s2_last_call)
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _s2_last_call = time.monotonic()
 
 
 async def fetch_semantic_scholar(title: str, limit: int = 3) -> list[dict]:
@@ -301,4 +313,73 @@ def _normalize_arxiv(xml_text: str) -> list[dict]:
             "type": "preprint",
             "_source": "arxiv",
         })
+    return out
+
+
+# ---------------------------------------------------------------------------
+# CrossRef bibliographic search (query.bibliographic)
+# ---------------------------------------------------------------------------
+
+async def fetch_crossref_search(title: str, rows: int = 3) -> list[dict]:
+    """Search CrossRef by bibliographic string and return normalized candidates.
+
+    Uses the shared `normalize_crossref` so each hit has the same flat shape as
+    the other backends. CrossRef indexes publisher DOIs (ACM, IEEE, Springer,
+    Elsevier) that the other three sources frequently miss or rank poorly.
+    """
+    headers = {"User-Agent": config.USER_AGENT, "Accept": "application/json"}
+    params = {
+        "query.bibliographic": title,
+        "rows": str(rows),
+        "select": "DOI,title,author,issued,container-title,publisher,type,volume,issue,page",
+    }
+    async with httpx.AsyncClient(timeout=config.API_TIMEOUT_SECONDS) as client:
+        for attempt in range(config.MAX_API_RETRIES):
+            started = time.monotonic()
+            try:
+                resp = await client.get(
+                    config.CROSSREF_SEARCH_URL, params=params, headers=headers
+                )
+                elapsed = time.monotonic() - started
+                log.debug(
+                    "CrossRef search GET → %d (%.2fs, attempt %d/%d)",
+                    resp.status_code, elapsed, attempt + 1, config.MAX_API_RETRIES,
+                )
+                if resp.status_code == 200:
+                    hits = _normalize_crossref_search(resp.json())
+                    log.info("CrossRef search: %d hits for title=%r", len(hits), title)
+                    return hits
+                if 400 <= resp.status_code < 500 and resp.status_code != 429:
+                    log.info("CrossRef search HTTP %d for title=%r — no retry",
+                             resp.status_code, title)
+                    return []
+            except httpx.RequestError as e:
+                log.warning(
+                    "CrossRef search request error (attempt %d/%d): %s",
+                    attempt + 1, config.MAX_API_RETRIES, e,
+                )
+            if attempt < config.MAX_API_RETRIES - 1:
+                await asyncio.sleep(0.5 * (attempt + 1))
+    return []
+
+
+def _normalize_crossref_search(payload: dict) -> list[dict]:
+    """Flatten CrossRef's `{message: {items: [...]}}` search envelope.
+
+    Each item is a standard CrossRef work record, so `normalize_crossref`
+    handles it; we add the `_source` tag and a `url` derived from the DOI
+    (the search select doesn't return a landing-page URL) so the candidate
+    matches the shape the other backends produce.
+    """
+    message = payload.get("message") if isinstance(payload, dict) else None
+    items = (message or {}).get("items") or []
+    out: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        cand = normalize_crossref(item)
+        doi = cand.get("doi")
+        cand["url"] = f"https://doi.org/{doi}" if doi else None
+        cand["_source"] = "crossref"
+        out.append(cand)
     return out

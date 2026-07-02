@@ -6,11 +6,13 @@ import json
 import logging
 from typing import Optional
 
+from langgraph.types import Send
 from pydantic import BaseModel, Field, TypeAdapter
 
 import config
 from graph.llm import LLMJSONError, llm_json_call
 from graph.state import GraphState, Pending, Reference, VerificationResult
+from graph.workflows import doi_workflow, title_search_workflow, url_workflow
 from services.document_parser import extract_bibliography
 
 
@@ -83,12 +85,8 @@ async def extract_references(state: GraphState) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# verification_router (no-op; the conditional edge does the routing)
+# fan-out: one Send per reference → verify_one (map step of the map-reduce)
 # ---------------------------------------------------------------------------
-
-def verification_router_node(state: GraphState) -> dict:
-    return {}
-
 
 def route_decision(state: GraphState) -> str:
     if state["current_index"] >= len(state["raw_references"]):
@@ -101,6 +99,61 @@ def route_decision(state: GraphState) -> str:
     if ref.title:
         return "title"
     return "skip"
+
+
+def fan_out_references(state: GraphState):
+    """Conditional edge after extract_references: emit one `Send('verify_one')`
+    per reference so they are verified concurrently (bounded by the run's
+    `max_concurrency`). Each Send carries ONLY what the worker needs — the
+    reference and its document index — since a Send payload becomes that node's
+    complete input (it is not merged with global state). Zero references routes
+    straight to aggregate_results so the run still terminates cleanly."""
+    refs = state.get("raw_references") or []
+    if not refs:
+        return ["aggregate_results"]
+    return [Send("verify_one", {"ref": ref, "index": i}) for i, ref in enumerate(refs)]
+
+
+# Route decision → the workflow coroutine that produces `pending`.
+_ROUTE_WORKFLOWS = {
+    "doi": doi_workflow,
+    "url": url_workflow,
+    "title": title_search_workflow,
+}
+
+
+async def verify_one(state: dict) -> dict:
+    """Verify a single reference end-to-end (route → workflow → classify).
+
+    Invoked once per reference via the Send fan-out, so N of these run
+    concurrently. It reuses the existing per-reference functions unchanged by
+    handing them a single-reference mini-state (`current_index=0`); the workflow
+    output (`pending`) is threaded as a LOCAL value into `classify_result`
+    rather than through a shared graph channel, which would race under
+    concurrency. Only the reducer-backed channels (`results`, `errors`) are
+    returned, so parallel workers never collide on single-value state.
+    """
+    ref: Reference = state["ref"]
+    idx: int = state["index"]
+    mini: dict = {"raw_references": [ref], "current_index": 0}
+
+    route = route_decision(mini)  # never "done": mini holds exactly one ref
+    errors: list[str] = []
+    if route == "skip":
+        out = skip_node(mini)
+    else:
+        wf_out = await _ROUTE_WORKFLOWS[route](mini)
+        errors = list(wf_out.get("errors") or [])
+        mini["pending"] = wf_out.get("pending")
+        out = await classify_result(mini)
+
+    # classify_result / skip_node return a one-element results list plus the
+    # now-irrelevant current_index/pending advance — take only the result.
+    result = out["results"][0].model_copy(update={"source_index": idx})
+    payload: dict = {"results": [result]}
+    if errors:
+        payload["errors"] = errors
+    return payload
 
 
 # ---------------------------------------------------------------------------
@@ -160,6 +213,18 @@ Vorab-erkannte Abweichungen:
 {discrepancies_list}
 
 Konfidenz der Suche: {confidence}
+
+Regeln für den Autoren-Vergleich (das Dokument folgt APA7):
+- Autoren gelten als übereinstimmend, wenn Nachname und erster Initial passen.
+  Ein abgekürzter Vorname ("Müller, A.") und der ausgeschriebene ("Müller, Anna")
+  sind DIESELBE Person — das ist KEINE Abweichung.
+- Ebenfalls KEINE Abweichung: mit "et al." oder auf wenige Namen gekürzte
+  Autorenlisten (APA7-Konvention), abweichende Reihenfolge, fehlende/zusätzliche
+  diakritische Zeichen (é/e, ü/ue), "Nachname, Vorname" vs. "Vorname Nachname".
+- Eine ECHTE Autoren-Abweichung liegt nur vor bei einem anderen Nachnamen oder
+  einem klar falschen Initial.
+Wende dieselbe Toleranz sinngemäß auf Titel (semantisch, nicht zeichengenau) und
+Zeitschriftennamen (abgekürzt vs. ausgeschrieben) an.
 
 Klassifiziere das Ergebnis:
 - status: "verified" wenn alle wesentlichen Felder (Autoren, Titel, Jahr, ggf. Zeitschrift) übereinstimmen;

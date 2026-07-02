@@ -151,10 +151,62 @@ def test_normalize_arxiv_empty_feed_returns_empty():
 
 
 # ---------------------------------------------------------------------------
+# CrossRef bibliographic search normalization
+# ---------------------------------------------------------------------------
+
+def test_normalize_crossref_search_full():
+    """Shape mirrors CrossRef's works-search response for the ACM survey that
+    the other three backends missed (DOI 10.1145/2907070)."""
+    payload = {
+        "message": {
+            "items": [
+                {
+                    "DOI": "10.1145/2907070",
+                    "title": ["A Survey of Predictive Modeling on Imbalanced Domains"],
+                    "container-title": ["ACM Computing Surveys"],
+                    "publisher": "Association for Computing Machinery (ACM)",
+                    "type": "journal-article",
+                    "issued": {"date-parts": [[2016, 8]]},
+                    "author": [
+                        {"family": "Branco", "given": "Paula"},
+                        {"family": "Torgo", "given": "Luís"},
+                        {"family": "Ribeiro", "given": "Rita P."},
+                    ],
+                }
+            ]
+        }
+    }
+    out = ts._normalize_crossref_search(payload)
+    assert len(out) == 1
+    item = out[0]
+    assert item["title"] == "A Survey of Predictive Modeling on Imbalanced Domains"
+    assert item["doi"] == "10.1145/2907070"
+    assert item["year"] == 2016
+    assert item["container_title"] == "ACM Computing Surveys"
+    assert item["authors"] == ["Branco, Paula", "Torgo, Luís", "Ribeiro, Rita P."]
+    assert item["url"] == "https://doi.org/10.1145/2907070"
+    assert item["_source"] == "crossref"
+
+
+def test_normalize_crossref_search_url_none_without_doi():
+    payload = {"message": {"items": [{"title": ["No DOI here"]}]}}
+    out = ts._normalize_crossref_search(payload)
+    assert out[0]["doi"] is None
+    assert out[0]["url"] is None
+    assert out[0]["_source"] == "crossref"
+
+
+def test_normalize_crossref_search_empty_and_malformed():
+    assert ts._normalize_crossref_search({}) == []
+    assert ts._normalize_crossref_search({"message": {}}) == []
+    assert ts._normalize_crossref_search({"message": {"items": []}}) == []
+
+
+# ---------------------------------------------------------------------------
 # gather_title_candidates (parallel + per-source error tolerance)
 # ---------------------------------------------------------------------------
 
-async def test_gather_combines_results_from_all_three_sources(monkeypatch):
+async def test_gather_combines_results_from_all_sources(monkeypatch):
     async def fake_s2(title, limit=3):
         return [{"title": "S2 hit", "_source": "semantic_scholar"}]
 
@@ -164,17 +216,22 @@ async def test_gather_combines_results_from_all_three_sources(monkeypatch):
     async def fake_ax(title, max_results=3):
         return [{"title": "AX hit", "_source": "arxiv"}]
 
+    async def fake_cr(title, rows=3):
+        return [{"title": "CR hit", "_source": "crossref"}]
+
     monkeypatch.setattr(ts, "fetch_semantic_scholar", fake_s2)
     monkeypatch.setattr(ts, "fetch_openalex", fake_oa)
     monkeypatch.setattr(ts, "fetch_arxiv", fake_ax)
+    monkeypatch.setattr(ts, "fetch_crossref_search", fake_cr)
 
     out = await ts.gather_title_candidates("foo", ref_type="article")
     sources = {c["_source"] for c in out}
-    assert sources == {"semantic_scholar", "openalex", "arxiv"}
+    assert sources == {"semantic_scholar", "openalex", "arxiv", "crossref"}
 
 
-async def test_gather_skips_arxiv_for_book_refs(monkeypatch):
+async def test_gather_skips_arxiv_but_keeps_crossref_for_book_refs(monkeypatch):
     arxiv_called = []
+    crossref_called = []
 
     async def fake_s2(title, limit=3):
         return []
@@ -186,12 +243,19 @@ async def test_gather_skips_arxiv_for_book_refs(monkeypatch):
         arxiv_called.append(True)
         return []
 
+    async def fake_cr(title, rows=3):
+        crossref_called.append(True)
+        return [{"title": "CR book", "_source": "crossref"}]
+
     monkeypatch.setattr(ts, "fetch_semantic_scholar", fake_s2)
     monkeypatch.setattr(ts, "fetch_openalex", fake_oa)
     monkeypatch.setattr(ts, "fetch_arxiv", fake_ax)
+    monkeypatch.setattr(ts, "fetch_crossref_search", fake_cr)
 
-    await ts.gather_title_candidates("Some Book Title", ref_type="book")
+    out = await ts.gather_title_candidates("Some Book Title", ref_type="book")
     assert arxiv_called == []
+    assert crossref_called == [True]  # CrossRef is not gated by ref_type
+    assert {c["_source"] for c in out} == {"crossref"}
 
 
 async def test_gather_swallows_per_source_errors(monkeypatch):
@@ -206,14 +270,18 @@ async def test_gather_swallows_per_source_errors(monkeypatch):
     async def fake_ax(title, max_results=3):
         return [{"title": "AX hit", "_source": "arxiv"}]
 
+    async def fake_cr(title, rows=3):
+        return [{"title": "CR hit", "_source": "crossref"}]
+
     monkeypatch.setattr(ts, "fetch_semantic_scholar", fake_s2)
     monkeypatch.setattr(ts, "fetch_openalex", fake_oa)
     monkeypatch.setattr(ts, "fetch_arxiv", fake_ax)
+    monkeypatch.setattr(ts, "fetch_crossref_search", fake_cr)
 
     out = await ts.gather_title_candidates("x", ref_type="article")
-    assert len(out) == 2
+    assert len(out) == 3
     sources = {c["_source"] for c in out}
-    assert sources == {"openalex", "arxiv"}
+    assert sources == {"openalex", "arxiv", "crossref"}
 
 
 async def test_gather_returns_empty_for_empty_title():

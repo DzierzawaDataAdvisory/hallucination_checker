@@ -1,153 +1,169 @@
 {% extends "base.html" %}
 {% block title %}Bericht · Referenzprüfer{% endblock %}
+{% block container_class %} container--wide{% endblock %}
 {% block content %}
 {% set status_meta = {
-    "verified":  {"sym": "✓", "color": "success", "label": "Verifiziert",     "row": "",              "detail": ""},
-    "mismatch":  {"sym": "⚠", "color": "warning", "label": "Abweichung",      "row": "bg-amber-50",   "detail": "bg-amber-50/60"},
-    "not_found": {"sym": "✗", "color": "error",   "label": "Nicht gefunden",  "row": "bg-red-50",     "detail": "bg-red-50/60"},
-    "skipped":   {"sym": "–", "color": "ghost",   "label": "Übersprungen",    "row": "bg-slate-100",  "detail": "bg-slate-100/60"},
+    "verified":  {"sym": "✓", "css": "ok",      "label": "Verifiziert"},
+    "mismatch":  {"sym": "⚠", "css": "warn",    "label": "Abweichung"},
+    "not_found": {"sym": "✗", "css": "err",     "label": "Nicht gefunden"},
+    "skipped":   {"sym": "–", "css": "neutral", "label": "Übersprungen"},
 } %}
+{% set total = summary.total or 0 %}
 
-<section class="card bg-base-100 shadow-sm mb-6">
-    <div class="card-body">
+<section class="card">
+    <div class="card-body stack">
         <h2 class="card-title">Verifikationsbericht</h2>
 
-        {% if run_config %}
-        <div class="rounded-md border border-base-300 bg-base-200 p-4 mt-2">
-            <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
-                <dt class="text-slate-500">LLM-Modell</dt><dd><code class="badge badge-ghost badge-sm">{{ run_config.llm_model }}</code></dd>
-                <dt class="text-slate-500">LLM-Endpoint</dt><dd><code class="badge badge-ghost badge-sm">{{ run_config.llm_base_url }}</code></dd>
-                <dt class="text-slate-500">Temperatur</dt><dd>{{ run_config.llm_temperature }}</dd>
-                <dt class="text-slate-500">Konfidenzschwelle</dt><dd>{{ run_config.fuzzy_match_threshold }}</dd>
-                <dt class="text-slate-500">API-Retries</dt><dd>{{ run_config.max_api_retries }}</dd>
-                <dt class="text-slate-500">LLM-JSON-Retries</dt><dd>{{ run_config.llm_json_max_retries }}</dd>
-            </dl>
+        {% if summary %}
+        <div class="stats">
+            <div class="stat-card">
+                <div class="stat-card__label">Geprüft</div>
+                <div class="stat-card__value">{{ summary.total }}</div>
+            </div>
+            <div class="stat-card stat-card--ok">
+                <div class="stat-card__label">Verifiziert</div>
+                <div class="stat-card__value">{{ summary.verified }}</div>
+            </div>
+            <div class="stat-card stat-card--warn">
+                <div class="stat-card__label">Abweichungen</div>
+                <div class="stat-card__value">{{ summary.mismatch }}</div>
+            </div>
+            <div class="stat-card stat-card--err">
+                <div class="stat-card__label">Nicht gefunden</div>
+                <div class="stat-card__value">{{ summary.not_found }}</div>
+            </div>
+            <div class="stat-card stat-card--neutral">
+                <div class="stat-card__label">Übersprungen</div>
+                <div class="stat-card__value">{{ summary.skipped }}</div>
+            </div>
+        </div>
+
+        {% if total %}
+        <div class="segbar" role="img"
+             aria-label="Verifiziert {{ summary.verified }}, Abweichung {{ summary.mismatch }}, Nicht gefunden {{ summary.not_found }}, Übersprungen {{ summary.skipped }}">
+            <div class="segbar__seg segbar__seg--ok"      style="width: {{ (summary.verified  / total * 100) | round(2) }}%"></div>
+            <div class="segbar__seg segbar__seg--warn"    style="width: {{ (summary.mismatch  / total * 100) | round(2) }}%"></div>
+            <div class="segbar__seg segbar__seg--err"     style="width: {{ (summary.not_found / total * 100) | round(2) }}%"></div>
+            <div class="segbar__seg segbar__seg--neutral" style="width: {{ (summary.skipped  / total * 100) | round(2) }}%"></div>
         </div>
         {% endif %}
+        {% endif %}
 
-        {% if summary %}
-        <div class="stats stats-vertical sm:stats-horizontal shadow mt-4 w-full">
-            <div class="stat">
-                <div class="stat-title">Geprüft</div>
-                <div class="stat-value text-2xl">{{ summary.total }}</div>
+        {% if run_config %}
+        <details class="collapsible">
+            <summary><span class="caret">▸</span> Laufkonfiguration</summary>
+            <div class="collapsible__body">
+                <dl class="dl">
+                    <dt>LLM-Modell</dt><dd><span class="badge badge--mono">{{ run_config.llm_model }}</span></dd>
+                    <dt>LLM-Endpoint</dt><dd><span class="badge badge--mono">{{ run_config.llm_base_url }}</span></dd>
+                    <dt>Temperatur</dt><dd>{{ run_config.llm_temperature }}</dd>
+                    <dt>Konfidenzschwelle</dt><dd>{{ run_config.fuzzy_match_threshold }}</dd>
+                    <dt>API-Retries</dt><dd>{{ run_config.max_api_retries }}</dd>
+                    <dt>LLM-JSON-Retries</dt><dd>{{ run_config.llm_json_max_retries }}</dd>
+                    {% if run_config.pdf_parser %}<dt>PDF-Engine</dt><dd><span class="badge badge--mono">{{ run_config.pdf_parser }}</span></dd>{% endif %}
+                </dl>
             </div>
-            <div class="stat">
-                <div class="stat-title text-success">Verifiziert</div>
-                <div class="stat-value text-2xl text-success">{{ summary.verified }}</div>
-            </div>
-            <div class="stat">
-                <div class="stat-title text-warning">Abweichungen</div>
-                <div class="stat-value text-2xl text-warning">{{ summary.mismatch }}</div>
-            </div>
-            <div class="stat">
-                <div class="stat-title text-error">Nicht gefunden</div>
-                <div class="stat-value text-2xl text-error">{{ summary.not_found }}</div>
-            </div>
-            <div class="stat">
-                <div class="stat-title text-slate-500">Übersprungen</div>
-                <div class="stat-value text-2xl text-slate-500">{{ summary.skipped }}</div>
-            </div>
-        </div>
+        </details>
         {% endif %}
 
         {% if errors %}
-        <div class="collapse collapse-arrow bg-base-200 mt-4">
-            <input type="checkbox" />
-            <div class="collapse-title text-sm font-medium">Warnungen während des Laufs ({{ errors|length }})</div>
-            <div class="collapse-content">
-                <ul class="list-disc pl-5 text-sm space-y-1">
+        <details class="collapsible">
+            <summary><span class="caret">▸</span> Warnungen während des Laufs ({{ errors|length }})</summary>
+            <div class="collapsible__body">
+                <ul class="list-tight small">
                     {% for e in errors %}<li>{{ e }}</li>{% endfor %}
                 </ul>
             </div>
-        </div>
+        </details>
         {% endif %}
     </div>
 </section>
 
-<section class="card bg-base-100 shadow-sm mb-6">
-    <div class="card-body p-0">
-        <div class="overflow-x-auto">
-            <table class="table table-sm">
+<section class="card">
+    <div class="card-body">
+        <div class="toolbar">
+            <input type="search" id="ref-search" class="search-input" autocomplete="off"
+                   placeholder="Nach Autor, Titel oder Begründung filtern…">
+            <div class="chip-group" id="status-filters">
+                <button type="button" class="chip chip--all is-active" data-filter="all">Alle <span class="chip-count">{{ total }}</span></button>
+                <button type="button" class="chip chip--ok"      data-filter="verified"><span class="dot"></span> Verifiziert <span class="chip-count">{{ summary.verified or 0 }}</span></button>
+                <button type="button" class="chip chip--warn"    data-filter="mismatch"><span class="dot"></span> Abweichung <span class="chip-count">{{ summary.mismatch or 0 }}</span></button>
+                <button type="button" class="chip chip--err"     data-filter="not_found"><span class="dot"></span> Nicht gefunden <span class="chip-count">{{ summary.not_found or 0 }}</span></button>
+                <button type="button" class="chip chip--neutral" data-filter="skipped"><span class="dot"></span> Übersprungen <span class="chip-count">{{ summary.skipped or 0 }}</span></button>
+            </div>
+        </div>
+
+        <div class="table-wrap">
+            <table class="table" id="ref-table">
                 <thead>
                     <tr>
-                        <th class="w-12"></th>
+                        <th class="cell-status"></th>
                         <th>Autor(en)</th>
                         <th>Titel</th>
-                        <th class="w-16">Jahr</th>
+                        <th class="cell-year">Jahr</th>
                         <th>Workflow</th>
                         <th>Begründung</th>
                     </tr>
                 </thead>
                 <tbody>
                     {% for r in results %}
-                        {% set m = status_meta.get(r.status, {"sym": "?", "color": "ghost", "label": r.status, "row": "", "detail": ""}) %}
-                        <tr class="{{ m.row }} align-top">
-                            <td class="text-center">
-                                <span class="badge badge-{{ m.color }}" title="{{ m.label }}">{{ m.sym }}</span>
+                        {% set m = status_meta.get(r.status, {"sym": "?", "css": "neutral", "label": r.status}) %}
+                        {% set title = r.reference.title or r.reference.raw_text %}
+                        {% set authors = r.reference.authors | join("; ") %}
+                        {% set search = (authors ~ " " ~ (title or "") ~ " " ~ (r.reasoning or "")) | lower %}
+                        <tr class="row-main row-main--{{ m.css }} ref-row" data-status="{{ r.status }}" data-text="{{ search }}">
+                            <td class="cell-status">
+                                <span class="status-dot status-dot--{{ m.css }}" title="{{ m.label }}">{{ m.sym }}</span>
                             </td>
-                            <td>{{ r.reference.authors | join("; ") or "—" }}</td>
-                            <td>
-                                {% set t = r.reference.title or r.reference.raw_text %}
-                                {{ (t[:120] + "…") if t and t|length > 120 else (t or "—") }}
-                            </td>
-                            <td>{{ r.reference.year or "—" }}</td>
-                            <td class="text-sm text-slate-600">{{ r.workflow_used }}</td>
-                            <td class="text-sm">{{ r.reasoning }}</td>
+                            <td>{{ authors or "—" }}</td>
+                            <td>{{ (title[:120] + "…") if title and title|length > 120 else (title or "—") }}</td>
+                            <td class="cell-year">{{ r.reference.year or "—" }}</td>
+                            <td class="small muted">{{ r.workflow_used }}</td>
+                            <td class="small">{{ r.reasoning }}</td>
                         </tr>
-                        <tr class="{{ m.detail }}">
-                            <td colspan="6" class="!p-0">
-                                <details class="group">
-                                    <summary class="cursor-pointer list-none px-4 py-2 text-xs text-slate-500 hover:text-slate-700 select-none">
-                                        <span class="inline-block group-open:rotate-90 transition-transform">▸</span>
-                                        Details
-                                    </summary>
-                                    <div class="px-4 pb-4 text-sm">
-                                        <dl class="grid grid-cols-[10rem_1fr] gap-x-4 gap-y-2">
-                                            <dt class="text-slate-500 font-medium">Original-Text</dt>
-                                            <dd><code class="block whitespace-pre-wrap bg-base-200 rounded p-2 text-xs">{{ r.reference.raw_text }}</code></dd>
+                        <tr class="row-detail ref-row" data-status="{{ r.status }}" data-text="{{ search }}">
+                            <td colspan="6">
+                                <details>
+                                    <summary class="detail-toggle"><span class="caret">▸</span> Details</summary>
+                                    <div class="detail-body">
+                                        <dl class="dl" style="grid-template-columns: 10rem 1fr;">
+                                            <dt>Original-Text</dt>
+                                            <dd><code class="codeblock">{{ r.reference.raw_text }}</code></dd>
 
-                                            <dt class="text-slate-500 font-medium">DOI</dt>
-                                            <dd>{% if r.reference.doi %}<code class="text-xs">{{ r.reference.doi }}</code>{% else %}—{% endif %}</dd>
+                                            <dt>DOI</dt>
+                                            <dd>{% if r.reference.doi %}<span class="mono">{{ r.reference.doi }}</span>{% else %}—{% endif %}</dd>
 
-                                            <dt class="text-slate-500 font-medium">URL</dt>
-                                            <dd>{% if r.reference.url %}<a href="{{ r.reference.url }}" class="link link-primary break-all" target="_blank" rel="noreferrer">{{ r.reference.url }}</a>{% else %}—{% endif %}</dd>
+                                            <dt>URL</dt>
+                                            <dd>{% if r.reference.url %}<a href="{{ r.reference.url }}" class="break-all" target="_blank" rel="noreferrer">{{ r.reference.url }}</a>{% else %}—{% endif %}</dd>
 
-                                            <dt class="text-slate-500 font-medium">Konfidenz</dt>
+                                            <dt>Konfidenz</dt>
                                             <dd>{{ "%.2f"|format(r.confidence) }}</dd>
 
                                             {% if r.discrepancies %}
-                                            <dt class="text-slate-500 font-medium">Abweichungen</dt>
-                                            <dd>
-                                                <ul class="list-disc pl-5">
-                                                    {% for d in r.discrepancies %}<li>{{ d }}</li>{% endfor %}
-                                                </ul>
-                                            </dd>
+                                            <dt>Abweichungen</dt>
+                                            <dd><ul class="list-tight">{% for d in r.discrepancies %}<li>{{ d }}</li>{% endfor %}</ul></dd>
                                             {% endif %}
 
                                             {% if r.trace %}
-                                            <dt class="text-slate-500 font-medium">Ablauf</dt>
-                                            <dd>
-                                                <ol class="list-decimal pl-5 text-xs text-slate-700 space-y-0.5">
-                                                    {% for step in r.trace %}<li>{{ step }}</li>{% endfor %}
-                                                </ol>
-                                            </dd>
+                                            <dt>Ablauf</dt>
+                                            <dd><ol class="list-tight small">{% for step in r.trace %}<li>{{ step }}</li>{% endfor %}</ol></dd>
                                             {% endif %}
 
                                             {% if r.found_metadata %}
-                                            <dt class="text-slate-500 font-medium">Gefundene Metadaten</dt>
-                                            <dd><pre class="bg-base-200 rounded p-2 text-xs overflow-auto max-h-80 whitespace-pre-wrap">{{ r.found_metadata | tojson(indent=2) }}</pre></dd>
+                                            <dt>Gefundene Metadaten</dt>
+                                            <dd><pre class="codeblock">{{ r.found_metadata | tojson(indent=2) }}</pre></dd>
                                             {% set alternates = r.found_metadata.get("_alternates") if r.found_metadata is mapping else None %}
                                             {% if alternates %}
-                                            <dt class="text-slate-500 font-medium">Weitere Kandidaten (nicht gewählt)</dt>
+                                            <dt>Weitere Kandidaten</dt>
                                             <dd>
-                                                <ul class="space-y-1 text-xs">
+                                                <ul class="list-tight small">
                                                     {% for alt in alternates %}
-                                                    <li class="border-b border-dashed border-base-300 pb-1">
+                                                    <li>
                                                         <strong>[{{ alt.index }}] {{ alt.source or "?" }}</strong>:
                                                         {{ alt.title or "—" }}
                                                         {% if alt.authors %}— {{ alt.authors | join("; ") }}{% endif %}
                                                         {% if alt.year %} ({{ alt.year }}){% endif %}
-                                                        {% if alt.doi %} · DOI: <code class="text-xs">{{ alt.doi }}</code>{% endif %}
+                                                        {% if alt.doi %} · DOI: <span class="mono">{{ alt.doi }}</span>{% endif %}
                                                     </li>
                                                     {% endfor %}
                                                 </ul>
@@ -160,18 +176,58 @@
                             </td>
                         </tr>
                     {% else %}
-                        <tr><td colspan="6" class="text-center text-slate-500 py-8">Keine Referenzen verarbeitet.</td></tr>
+                        <tr><td colspan="6" class="center muted" style="padding: 2.5rem;">Keine Referenzen verarbeitet.</td></tr>
                     {% endfor %}
                 </tbody>
             </table>
         </div>
+        <p class="small faint mt-2" id="filter-empty" style="display:none;">Keine Referenzen passen zum Filter.</p>
     </div>
 </section>
 
-<div class="flex flex-wrap items-center justify-center gap-4 my-8">
+<div class="actions actions--center mt-3 mb-2">
     <a href="/report/{{ job_id }}/download" class="btn btn-primary btn-sm" download>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
         Bericht als Markdown herunterladen
     </a>
-    <a href="/" class="link link-primary">Neue Datei prüfen</a>
+    <a href="/" class="btn btn-ghost btn-sm">Neue Datei prüfen</a>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    (function () {
+        var search = document.getElementById("ref-search");
+        var filters = document.getElementById("status-filters");
+        var rows = Array.prototype.slice.call(document.querySelectorAll(".ref-row"));
+        var empty = document.getElementById("filter-empty");
+        if (!rows.length) return;
+        var activeStatus = "all";
+
+        function apply() {
+            var q = (search.value || "").trim().toLowerCase();
+            var anyVisible = false;
+            // Rows come in pairs (main + detail) sharing data-status/data-text.
+            rows.forEach(function (row) {
+                var okStatus = activeStatus === "all" || row.dataset.status === activeStatus;
+                var okText = !q || (row.dataset.text || "").indexOf(q) !== -1;
+                var show = okStatus && okText;
+                row.classList.toggle("is-hidden", !show);
+                if (show && row.classList.contains("row-main")) anyVisible = true;
+            });
+            empty.style.display = anyVisible ? "none" : "";
+        }
+
+        search.addEventListener("input", apply);
+        filters.addEventListener("click", function (e) {
+            var btn = e.target.closest("[data-filter]");
+            if (!btn) return;
+            activeStatus = btn.dataset.filter;
+            filters.querySelectorAll(".chip").forEach(function (c) { c.classList.remove("is-active"); });
+            btn.classList.add("is-active");
+            apply();
+        });
+    })();
+</script>
 {% endblock %}

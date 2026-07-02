@@ -1,44 +1,101 @@
 {% extends "base.html" %}
 {% block title %}Datei hochladen · Referenzprüfer{% endblock %}
 {% block content %}
-<section class="card bg-base-100 shadow-sm max-w-2xl mx-auto">
-    <div class="card-body">
-        <h2 class="card-title">Abschlussarbeit prüfen</h2>
-        <p class="text-slate-600">
-            Lade eine <code class="badge badge-ghost badge-sm">.docx</code>- oder
-            <code class="badge badge-ghost badge-sm">.pdf</code>-Datei hoch. Die App extrahiert das Literaturverzeichnis,
-            prüft jede Quelle gegen öffentliche Metadaten-APIs (CrossRef, Semantic Scholar,
-            OpenAlex, arXiv) und erstellt einen Verifikationsbericht.
-        </p>
+<section class="card" style="max-width: 640px; margin: 0 auto;">
+    <div class="card-body stack">
+        <div>
+            <h2 class="card-title">Abschlussarbeit prüfen</h2>
+            <p class="muted">
+                Lade eine <span class="badge badge--mono">.docx</span>- oder
+                <span class="badge badge--mono">.pdf</span>-Datei hoch. Die App extrahiert das
+                Literaturverzeichnis, prüft jede Quelle gegen öffentliche Metadaten-APIs
+                (CrossRef, Semantic Scholar, OpenAlex, arXiv) und erstellt einen Verifikationsbericht.
+            </p>
+        </div>
 
         {% if error %}
-        <div role="alert" class="alert alert-error mt-2">
-            <span>{{ error }}</span>
+        <div class="alert alert--err" role="alert">
+            <svg class="alert__icon" width="18" height="18" viewBox="0 0 24 24" fill="none"
+                 stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"/><path d="M12 8v5M12 16h.01"/>
+            </svg>
+            <div class="alert__body">{{ error }}</div>
         </div>
         {% endif %}
 
-        <form action="/verify" method="post" enctype="multipart/form-data" class="flex flex-col gap-4 mt-4">
-            <label class="form-control w-full">
-                <div class="label">
-                    <span class="label-text">DOCX- oder PDF-Datei auswählen</span>
-                </div>
-                <input type="file" name="file" accept=".docx,.pdf" required
-                       class="file-input file-input-bordered file-input-primary w-full" />
+        <form action="/verify" method="post" enctype="multipart/form-data" id="upload-form" class="stack">
+            <label class="dropzone" id="dropzone">
+                <input type="file" name="file" id="file-input" accept=".docx,.pdf" required>
+                <svg class="dropzone__icon" width="34" height="34" viewBox="0 0 24 24" fill="none"
+                     stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/>
+                </svg>
+                <span class="dropzone__title">Datei hierher ziehen oder klicken</span>
+                <span class="dropzone__hint">DOCX oder PDF · max. 50&nbsp;MB</span>
+                <span class="file-name" id="file-name">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                         stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                    <span id="file-name-text"></span>
+                </span>
             </label>
-            <button type="submit" class="btn btn-primary self-start">Prüfung starten</button>
+
+            <button type="submit" class="btn btn-primary" id="submit-btn" disabled>
+                <span id="submit-label">Prüfung starten</span>
+            </button>
         </form>
 
-        <div class="collapse collapse-arrow bg-base-200 mt-6">
-            <input type="checkbox" />
-            <div class="collapse-title text-sm font-medium">Hinweise zum aktuellen Stand</div>
-            <div class="collapse-content text-sm text-slate-700">
-                <ul class="list-disc pl-5 space-y-1">
-                    <li>Aktiv: DOI (CrossRef), URL (OpenGraph / JSON-LD / Highwire) und Titelsuche (Semantic Scholar + OpenAlex + arXiv).</li>
+        <details class="collapsible">
+            <summary><span class="caret">▸</span> Hinweise zum aktuellen Stand</summary>
+            <div class="collapsible__body">
+                <ul class="list-tight muted">
+                    <li>Aktiv: DOI (CrossRef), URL (OpenGraph / JSON-LD / Highwire) und Titelsuche
+                        (Semantic Scholar + OpenAlex + arXiv).</li>
                     <li>Quellen ohne DOI, URL und Titel werden als <em>übersprungen</em> markiert.</li>
                     <li>Lokales LLM erforderlich (Ollama oder vLLM, OpenAI-kompatibler Endpoint).</li>
                 </ul>
             </div>
-        </div>
+        </details>
     </div>
 </section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    (function () {
+        var dz = document.getElementById("dropzone");
+        var input = document.getElementById("file-input");
+        var nameBox = document.getElementById("file-name");
+        var nameText = document.getElementById("file-name-text");
+        var submit = document.getElementById("submit-btn");
+        var form = document.getElementById("upload-form");
+        if (!dz || !input) return;
+
+        function reflect() {
+            if (input.files && input.files.length) {
+                nameText.textContent = input.files[0].name;
+                nameBox.classList.add("is-set");
+                submit.disabled = false;
+            } else {
+                nameBox.classList.remove("is-set");
+                submit.disabled = true;
+            }
+        }
+        input.addEventListener("change", reflect);
+
+        // Drag & drop visual feedback. The native <input> overlay already
+        // handles the drop, so we only toggle the highlight class.
+        ["dragenter", "dragover"].forEach(function (ev) {
+            dz.addEventListener(ev, function (e) { e.preventDefault(); dz.classList.add("is-dragover"); });
+        });
+        ["dragleave", "drop"].forEach(function (ev) {
+            dz.addEventListener(ev, function (e) { e.preventDefault(); dz.classList.remove("is-dragover"); });
+        });
+
+        form.addEventListener("submit", function () {
+            submit.disabled = true;
+            submit.innerHTML = '<span class="spinner"></span> Wird hochgeladen…';
+        });
+    })();
+</script>
 {% endblock %}

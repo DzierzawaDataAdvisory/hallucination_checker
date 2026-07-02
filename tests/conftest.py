@@ -105,19 +105,49 @@ class _FakeMessage:
         self.content = content
 
 
+class _FakeChunk:
+    """One astream delta: `content` text plus optional `reasoning_content`
+    (surfaced via additional_kwargs, mirroring langchain-openai)."""
+
+    def __init__(self, content: str = "", reasoning: str | None = None):
+        self.content = content
+        self.additional_kwargs = {"reasoning_content": reasoning} if reasoning else {}
+
+
 class FakeLLM:
-    """Stand-in for ChatOpenAI.ainvoke that returns a queued sequence of
-    string responses. Records every call's message contents."""
+    """Stand-in for ChatOpenAI that returns a queued sequence of string
+    responses. Records every call's message contents. Supports both the
+    one-shot `ainvoke` path and the streaming `astream` path — the latter
+    chunks the queued response into single characters so tests can observe
+    incremental deltas reaching a sink."""
 
     def __init__(self, responses: list[str]):
         self._responses = list(responses)
         self.calls: list[list[str]] = []
 
-    async def ainvoke(self, messages):
+    def _next(self, messages) -> str:
         self.calls.append([m.content for m in messages])
         if not self._responses:
             raise AssertionError("FakeLLM exhausted: no more queued responses")
-        return _FakeMessage(self._responses.pop(0))
+        return self._responses.pop(0)
+
+    async def ainvoke(self, messages):
+        return _FakeMessage(self._next(messages))
+
+    async def astream(self, messages):
+        text = self._next(messages)
+        # If the response carries an inline <think> block, emit its body as a
+        # reasoning_content delta (like vLLM) and the remainder as content, so
+        # both sink paths are exercised. Otherwise stream content char by char.
+        import re as _re
+        m = _re.match(r"\s*<think>(.*?)</think>(.*)", text, _re.DOTALL)
+        if m:
+            yield _FakeChunk(reasoning=m.group(1))
+            for ch in m.group(2):
+                yield _FakeChunk(content=ch)
+        else:
+            for ch in text:
+                yield _FakeChunk(content=ch)
 
 
 @pytest.fixture

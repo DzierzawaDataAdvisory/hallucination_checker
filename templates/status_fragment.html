@@ -1,28 +1,182 @@
+{#- Live progress fragment, polled every 2s and swapped in place.
+    Job keys are accessed with `default(...)` so a job dict missing newer keys
+    (older sessions, tests) never raises. Polling stops on the error state
+    (no hx-trigger) and on done (server sends HX-Redirect instead). -#}
+{% set step = job.step | default(1) %}
+{% set live = job.live_summary | default({}) %}
+{% set total = job.progress.total %}
+{% set current = job.progress.current %}
+{% set steps = ["Hochladen", "Dokument lesen", "Referenzen extrahieren", "Referenzen prüfen", "Bericht"] %}
 <div id="progress"
-     hx-get="/status/{{ job_id }}/fragment"
+     {% if job.status != "error" %}hx-get="/status/{{ job_id }}/fragment"
      hx-trigger="every 2s"
-     hx-swap="outerHTML"
-     class="space-y-3">
+     hx-swap="outerHTML"{% endif %}
+     class="stack">
+
+    <ol class="stepper">
+        {% for label in steps %}
+        {% set i = loop.index0 %}
+        <li class="step {% if i < step %}is-done{% elif i == step %}is-active{% endif %}">
+            <span class="step__dot">{% if i < step %}
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                     stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+            {% else %}{{ i + 1 }}{% endif %}</span>
+            <span class="step__label">{{ label }}</span>
+        </li>
+        {% endfor %}
+    </ol>
+
     {% if job.status == "error" %}
-        <div role="alert" class="alert alert-error">
-            <span>Fehler: {{ job.error }}</span>
+        <div class="alert alert--err" role="alert">
+            <svg class="alert__icon" width="18" height="18" viewBox="0 0 24 24" fill="none"
+                 stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"/><path d="M12 8v5M12 16h.01"/>
+            </svg>
+            <div class="alert__body">
+                <strong>Prüfung fehlgeschlagen</strong>
+                {{ job.error }}
+            </div>
         </div>
-        <p><a href="/" class="link link-primary">Zurück zur Startseite</a></p>
+        <div class="actions">
+            <a href="/" class="btn btn-primary btn-sm">Neue Prüfung starten</a>
+        </div>
     {% else %}
-        {% set total = job.progress.total %}
-        {% set current = job.progress.current %}
         {% if total %}
-            <p>
-                Prüfe Referenz <strong>{{ current + 1 if current < total else total }}</strong>
-                von <strong>{{ total }}</strong>{% if job.current_ref %}: <em class="text-slate-700">{{ job.current_ref }}</em>{% endif %}
+        <div>
+            <div class="row-inline mb-2" style="justify-content: space-between;">
+                <span>Prüfe Referenz
+                    <strong>{{ current + 1 if current < total else total }}</strong>
+                    von <strong>{{ total }}</strong></span>
+                <span class="badge badge--mono">{{ current }}/{{ total }}</span>
+            </div>
+            <div class="progress">
+                <div class="progress__bar" style="width: {{ (current / total * 100) | round(1) }}%"></div>
+            </div>
+            {% if job.current_ref %}
+            <p class="muted small mt-1" style="margin-bottom:0;">
+                <em>{{ job.current_ref }}</em>
             </p>
-            <progress class="progress progress-primary w-full" value="{{ current }}" max="{{ total }}"></progress>
+            {% endif %}
+        </div>
         {% else %}
-            <p>Dokument wird gelesen und Referenzen werden extrahiert…</p>
-            <progress class="progress progress-primary w-full"></progress>
+        <div>
+            <p class="muted" style="margin-bottom:.5rem;">Dokument wird gelesen und Referenzen werden extrahiert…</p>
+            <div class="progress progress--indeterminate"><div class="progress__bar"></div></div>
+        </div>
         {% endif %}
+
         {% if job.phase %}
-            <p class="text-sm text-slate-600">Aktueller Schritt: <span class="badge badge-ghost">{{ job.phase }}</span></p>
+        <p class="small muted row-inline" style="margin-bottom:0;">
+            <span class="spinner" style="color: var(--accent);"></span>
+            {{ job.phase }}
+        </p>
+        {% endif %}
+
+        {% if live %}
+        <div class="chip-group">
+            <span class="chip chip--ok"><span class="dot"></span> Verifiziert <span class="chip-count">{{ live.verified | default(0) }}</span></span>
+            <span class="chip chip--warn"><span class="dot"></span> Abweichung <span class="chip-count">{{ live.mismatch | default(0) }}</span></span>
+            <span class="chip chip--err"><span class="dot"></span> Nicht gefunden <span class="chip-count">{{ live.not_found | default(0) }}</span></span>
+            <span class="chip chip--neutral"><span class="dot"></span> Übersprungen <span class="chip-count">{{ live.skipped | default(0) }}</span></span>
+        </div>
+        {% endif %}
+
+        {% set live_llm = format_live_llm(job) %}
+        {% if live_llm %}
+        <div class="llm-live">
+            <p class="small faint" style="margin:0;">Live-Einblick</p>
+
+            {% if live_llm.reasoning %}
+            <div class="llm-think">
+                <div class="llm-think__head">
+                    <span class="llm-think__pulse"></span> Überlegung des Modells
+                </div>
+                <div class="llm-think__body" id="llm-think-body">{{ live_llm.reasoning }}</div>
+            </div>
+            {% endif %}
+
+            {% if live_llm.mode == "extract" %}
+            <div class="llm-panel">
+                <div class="llm-panel__head">
+                    Erkannte Referenzen{% if live_llm.refs %} · {{ live_llm.refs | length }}{% endif %}
+                </div>
+                {% if live_llm.refs %}
+                <ol class="ref-list">
+                    {% for t in live_llm.refs %}<li>{{ t }}</li>{% endfor %}
+                </ol>
+                {% else %}
+                <p class="muted small row-inline" style="margin:0;">
+                    <span class="spinner" style="color: var(--accent);"></span> Referenzen werden erkannt…
+                </p>
+                {% endif %}
+            </div>
+
+            {% elif live_llm.mode == "classify" %}
+            {% set cm = {
+                "verified":  ["ok", "✓", "Verifiziert"],
+                "mismatch":  ["warn", "⚠", "Abweichung"],
+                "not_found": ["err", "✗", "Nicht gefunden"],
+                "skipped":   ["neutral", "–", "Übersprungen"]
+            } %}
+            {% set meta = cm.get(live_llm.status, ["neutral", "?", live_llm.status or "—"]) %}
+            <div class="llm-panel">
+                <div class="llm-panel__head">Ergebnis</div>
+                <div class="verdict">
+                    <span class="badge badge--{{ meta[0] }}">{{ meta[1] }} {{ meta[2] }}</span>
+                    {% if live_llm.confidence is not none %}
+                    <div class="verdict__conf">
+                        <div class="conf-bar">
+                            <div class="conf-bar__fill conf-bar__fill--{{ meta[0] }}"
+                                 style="width: {{ (live_llm.confidence * 100) | round(0) }}%"></div>
+                        </div>
+                        <span class="small muted">Konfidenz {{ (live_llm.confidence * 100) | round(0) | int }}%</span>
+                    </div>
+                    {% endif %}
+                </div>
+                {% if live_llm.verdict %}<p class="small" style="margin:.55rem 0 0;">{{ live_llm.verdict }}</p>{% endif %}
+                {% if live_llm.discrepancies %}
+                <ul class="list-tight small" style="margin-top:.4rem;">
+                    {% for d in live_llm.discrepancies %}<li>{{ d }}</li>{% endfor %}
+                </ul>
+                {% endif %}
+            </div>
+
+            {% elif live_llm.mode == "json" %}
+            <div>
+                <div class="llm-answer__head">Ergebnis · JSON</div>
+                <pre class="llm-json" id="llm-json">{{ live_llm.pretty }}</pre>
+            </div>
+
+            {% elif live_llm.mode == "pending" %}
+            <p class="small muted row-inline" style="margin:0;">
+                <span class="spinner" style="color: var(--accent);"></span> Ergebnis entsteht…
+            </p>
+            {% endif %}
+
+            <script>
+                // The poll swap recreates these nodes each tick. Pin the scroll
+                // to the newest text and re-apply JSON highlighting.
+                (function () {
+                    var tb = document.getElementById("llm-think-body");
+                    if (tb) tb.scrollTop = tb.scrollHeight;
+                    var raw = document.getElementById("llm-output");
+                    if (raw) raw.scrollTop = raw.scrollHeight;
+                    var js = document.getElementById("llm-json");
+                    if (js) {
+                        var s = js.textContent
+                            .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+                        s = s.replace(
+                            /("(?:\\.|[^"\\])*")(?=\s*:)|("(?:\\.|[^"\\])*")|\b(true|false)\b|\b(null)\b|(-?\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?)/g,
+                            function (m, key, str, bool, nul, num) {
+                                var cls = key ? "tok-key" : str ? "tok-str"
+                                    : bool ? "tok-bool" : nul ? "tok-null" : "tok-num";
+                                return '<span class="' + cls + '">' + m + "</span>";
+                            });
+                        js.innerHTML = s;
+                    }
+                })();
+            </script>
+        </div>
         {% endif %}
     {% endif %}
 </div>

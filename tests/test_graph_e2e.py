@@ -49,8 +49,32 @@ def _initial_state(docx_path: str) -> dict:
         "results": [],
         "errors": [],
         "current_index": 0,
-        "pending": None,
     }
+
+
+class _Msg:
+    def __init__(self, content: str):
+        self.content = content
+
+
+class RoutingFakeLLM:
+    """Content-routing stand-in for ChatOpenAI.
+
+    The old positional FakeLLM assumed LLM calls happen in a fixed order. Under
+    the Send fan-out the per-reference calls (classify / title-pick) interleave
+    nondeterministically, so a positional queue would hand the wrong response to
+    the wrong worker. This keys responses on prompt content instead, which is
+    order-independent and therefore correct under any concurrency.
+    """
+
+    def __init__(self, responder):
+        self._responder = responder
+        self.calls: list[str] = []
+
+    async def ainvoke(self, messages):
+        prompt = "\n".join(m.content for m in messages)
+        self.calls.append(prompt)
+        return _Msg(self._responder(prompt))
 
 
 def _graph_config(thread_id: str) -> dict:
@@ -65,14 +89,19 @@ def _graph_config(thread_id: str) -> dict:
 # ---------------------------------------------------------------------------
 
 async def test_full_graph_happy_path_with_mixed_routing(
-    thesis_docx, monkeypatch, fake_llm
+    thesis_docx, monkeypatch
 ):
-    """parse → extract → router → (doi | url | title) → classify → aggregate.
+    """parse → extract → fan out (doi | url | title) concurrently → aggregate.
 
     Three refs route differently:
       - doi → CrossRef → verified
       - url → URL fetch → mismatch (year off)
       - title → S2/OA/arXiv → not_found (LLM picks none)
+
+    Because verify_one runs the three references concurrently, the LLM calls
+    interleave in a nondeterministic order — so the fake LLM routes by prompt
+    content, and results are asserted by source_index (restored by the reducer),
+    not by arrival order.
     """
     # Refs the LLM "extracts" from the docx.
     extracted = [
@@ -120,21 +149,32 @@ async def test_full_graph_happy_path_with_mixed_routing(
         },
     ]
 
-    # Order of LLM calls during the run:
-    # 1. extract_references → list of refs
-    # 2. classify ref0 (doi)         → "verified"
-    # 3. classify ref1 (url)         → "mismatch"
-    # 4. title_search pick for ref2  → no good match (best_match_index = null)
-    # (ref2 then has found_metadata=None → classify_result skips the LLM call)
-    fake_llm(
-        json.dumps(extracted),
-        json.dumps({"status": "verified", "final_confidence": 0.95, "reasoning": "passt"}),
-        json.dumps({"status": "mismatch", "final_confidence": 0.6, "reasoning": "Jahr weicht ab"}),
-        json.dumps({
-            "best_match_index": None, "confidence": 0.2,
-            "discrepancies": ["Kein passender Treffer"], "reasoning": "keine Übereinstimmung",
-        }),
-    )
+    # LLM calls during the run, routed by prompt content (order is not stable
+    # under the concurrent fan-out):
+    #   - extract_references          → list of refs
+    #   - classify ref0 (DOI Paper)   → "verified"
+    #   - classify ref1 (URL Paper)   → "mismatch"
+    #   - title_search pick for ref2  → no good match (best_match_index = null)
+    #     (ref2 then has found_metadata=None → classify skips its LLM call)
+    def responder(prompt: str) -> str:
+        if "Extrahiere alle Literaturangaben" in prompt:
+            return json.dumps(extracted)
+        if "Wähle aus den Suchtreffern" in prompt:  # title-search pick
+            return json.dumps({
+                "best_match_index": None, "confidence": 0.2,
+                "discrepancies": ["Kein passender Treffer"],
+                "reasoning": "keine Übereinstimmung",
+            })
+        if "Vergleiche die im Dokument" in prompt:  # classify
+            if "DOI Paper" in prompt:
+                return json.dumps({"status": "verified", "final_confidence": 0.95,
+                                   "reasoning": "passt"})
+            if "URL Paper" in prompt:
+                return json.dumps({"status": "mismatch", "final_confidence": 0.6,
+                                   "reasoning": "Jahr weicht ab"})
+        raise AssertionError(f"unexpected LLM prompt: {prompt[:150]!r}")
+
+    monkeypatch.setattr("graph.llm.get_llm", lambda: RoutingFakeLLM(responder))
 
     async def fake_crossref(doi):
         assert doi == "10.1/foo"
@@ -212,7 +252,8 @@ async def test_full_graph_happy_path_with_mixed_routing(
     assert summary == {
         "total": 3, "verified": 1, "mismatch": 1, "not_found": 1, "skipped": 0,
     }
-    assert final_state["current_index"] == 3
+    # Results fan in out of order but the reducer restores document order.
+    assert [r.source_index for r in results] == [0, 1, 2]
 
     # Run-config snapshot from aggregate_results should be attached.
     assert "run_config" in final_state
