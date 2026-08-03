@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 import graph.nodes as nodes
+import services.timing as timing
 from graph.nodes import (
     aggregate_results,
     classify_result,
@@ -169,7 +170,7 @@ async def test_classify_no_metadata_skips_llm(monkeypatch):
 
 async def test_classify_with_metadata_calls_llm_and_uses_result(monkeypatch):
     """With metadata present, the LLM verdict drives status and reasoning."""
-    async def fake_llm(system, user, schema, max_retries=None):
+    async def fake_llm(system, user, schema, max_retries=None, label="unlabelled"):
         return schema(status="verified", final_confidence=0.95, reasoning="passt")
 
     monkeypatch.setattr(nodes, "llm_json_call", fake_llm)
@@ -226,7 +227,7 @@ async def test_classify_prompt_carries_apa7_name_rule(monkeypatch):
     Both spellings must reach the model so it can apply the rule."""
     seen = {}
 
-    async def capture_llm(system, user, schema, max_retries=None):
+    async def capture_llm(system, user, schema, max_retries=None, label="unlabelled"):
         seen["user"] = user
         return schema(status="verified", final_confidence=0.95, reasoning="passt")
 
@@ -259,7 +260,7 @@ async def test_classify_prompt_carries_apa7_name_rule(monkeypatch):
 
 
 async def test_classify_clamps_invalid_status_to_mismatch(monkeypatch):
-    async def fake_llm(system, user, schema, max_retries=None):
+    async def fake_llm(system, user, schema, max_retries=None, label="unlabelled"):
         return schema(status="something-else", final_confidence=0.7, reasoning="...")
 
     monkeypatch.setattr(nodes, "llm_json_call", fake_llm)
@@ -322,7 +323,7 @@ async def test_classify_gate_hands_a_wrong_author_initial_to_the_llm(monkeypatch
     'Singhal, Bharat'. The old first-author-surname-only gate passed this."""
     called = []
 
-    async def fake_llm(system, user, schema, max_retries=None):
+    async def fake_llm(system, user, schema, max_retries=None, label="unlabelled"):
         called.append(True)
         return schema(status="mismatch", final_confidence=0.8, reasoning="Autoren")
 
@@ -357,3 +358,45 @@ async def test_classify_gate_verifies_but_notes_a_volume_difference(monkeypatch)
     result = out["results"][0]
     assert result.status == "verified"
     assert result.discrepancies == ["Band: Dokument 33, Nachweis 35"]
+
+
+async def test_deterministic_classify_is_counted_for_the_report(monkeypatch):
+    async def no_llm(*args, **kwargs):
+        raise AssertionError("LLM must not be called")
+
+    monkeypatch.setattr(nodes, "llm_json_call", no_llm)
+
+    run = timing.RunTimings()
+    timing.set_timings(run)
+    try:
+        ref = Reference(raw_text="...", title="Outlier Analysis", year=2017,
+                        authors=["Aggarwal, C."])
+        await classify_result(_classify_state(ref, {
+            "title": "Outlier Analysis", "year": 2017,
+            "authors": ["Aggarwal, Charu"], "doi": "10.1/x",
+        }))
+    finally:
+        timing.set_timings(None)
+
+    assert run.snapshot()["phases"]["gate:classify"]["count"] == 1
+
+
+def test_aggregate_results_reports_the_run_timings():
+    """The figures have to reach the report, otherwise the next optimisation
+    is guesswork again."""
+    run = timing.RunTimings()
+    timing.set_timings(run)
+    try:
+        timing.count("gate:pick")
+        out = nodes.aggregate_results({"results": []})
+    finally:
+        timing.set_timings(None)
+
+    assert out["timings"]["phases"]["gate:pick"]["count"] == 1
+    assert "wall_seconds" in out["timings"]
+    assert "cumulative_seconds" in out["timings"]
+
+
+def test_aggregate_results_without_a_collector_omits_timings():
+    timing.set_timings(None)
+    assert "timings" not in nodes.aggregate_results({"results": []})

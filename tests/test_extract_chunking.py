@@ -54,7 +54,7 @@ async def test_classify_deterministic_match_skips_llm(monkeypatch):
 
 
 async def test_classify_gate_disabled_uses_llm(monkeypatch):
-    async def fake_llm(system, user, schema, max_retries=None):
+    async def fake_llm(system, user, schema, max_retries=None, label="unlabelled"):
         return schema(status="verified", final_confidence=0.8, reasoning="ok")
 
     monkeypatch.setattr(nodes, "llm_json_call", fake_llm)
@@ -66,7 +66,7 @@ async def test_classify_gate_disabled_uses_llm(monkeypatch):
 
 
 async def test_classify_year_mismatch_falls_through_to_llm(monkeypatch):
-    async def fake_llm(system, user, schema, max_retries=None):
+    async def fake_llm(system, user, schema, max_retries=None, label="unlabelled"):
         return schema(status="mismatch", final_confidence=0.6,
                       reasoning="Jahr weicht ab")
 
@@ -80,7 +80,7 @@ async def test_classify_year_mismatch_falls_through_to_llm(monkeypatch):
 async def test_classify_title_divergence_falls_through_to_llm(monkeypatch):
     called = {}
 
-    async def fake_llm(system, user, schema, max_retries=None):
+    async def fake_llm(system, user, schema, max_retries=None, label="unlabelled"):
         called["yes"] = True
         return schema(status="mismatch", final_confidence=0.5,
                       reasoning="Titel anders")
@@ -96,7 +96,7 @@ async def test_classify_workflow_discrepancies_fall_through_to_llm(monkeypatch):
     """Pre-detected discrepancies mean the case is not clean — LLM decides."""
     called = {}
 
-    async def fake_llm(system, user, schema, max_retries=None):
+    async def fake_llm(system, user, schema, max_retries=None, label="unlabelled"):
         called["yes"] = True
         return schema(status="mismatch", final_confidence=0.5, reasoning="...")
 
@@ -113,7 +113,7 @@ async def test_classify_workflow_discrepancies_fall_through_to_llm(monkeypatch):
 async def test_classify_missing_authors_falls_through_to_llm(monkeypatch):
     called = {}
 
-    async def fake_llm(system, user, schema, max_retries=None):
+    async def fake_llm(system, user, schema, max_retries=None, label="unlabelled"):
         called["yes"] = True
         return schema(status="verified", final_confidence=0.8, reasoning="...")
 
@@ -158,7 +158,7 @@ SEGMENTABLE_TEXT = "\n".join([
 def _fake_chunk_llm(seen_prompts=None):
     """Parses the numbered-entries block like a well-behaved model would."""
 
-    async def fake(system, user, schema, max_retries=None):
+    async def fake(system, user, schema, max_retries=None, label="unlabelled"):
         if seen_prompts is not None:
             seen_prompts.append(user)
         nums = [int(n) for n in re.findall(r"^\[(\d+)\]", user, re.M)]
@@ -189,7 +189,7 @@ async def test_extract_chunked_maps_raw_text_from_source(monkeypatch):
 
 
 async def test_extract_chunk_failure_is_isolated(monkeypatch):
-    async def flaky(system, user, schema, max_retries=None):
+    async def flaky(system, user, schema, max_retries=None, label="unlabelled"):
         nums = [int(n) for n in re.findall(r"^\[(\d+)\]", user, re.M)]
         if 0 in nums:  # first chunk fails
             raise LLMJSONError("kaputt")
@@ -205,7 +205,7 @@ async def test_extract_chunk_failure_is_isolated(monkeypatch):
 
 
 async def test_extract_multiple_refs_per_entry_share_raw_text(monkeypatch):
-    async def fake(system, user, schema, max_retries=None):
+    async def fake(system, user, schema, max_retries=None, label="unlabelled"):
         return schema.validate_python(
             [{"entry": 0, "title": "A"}, {"entry": 0, "title": "B"},
              {"entry": 1, "title": "C"}, {"entry": 2, "title": "D"},
@@ -222,7 +222,7 @@ async def test_extract_multiple_refs_per_entry_share_raw_text(monkeypatch):
 async def test_extract_falls_back_to_single_call_when_unsegmentable(monkeypatch):
     prompts = []
 
-    async def fake(system, user, schema, max_retries=None):
+    async def fake(system, user, schema, max_retries=None, label="unlabelled"):
         prompts.append(user)
         return schema.validate_python(
             [{"raw_text": "Prosa-Quelle", "title": "Irgendwas"}]

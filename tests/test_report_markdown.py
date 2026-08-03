@@ -252,3 +252,33 @@ async def test_download_route_425_for_unfinished_job():
     with pytest.raises(HTTPException) as exc:
         await report_download(request, "running1")
     assert exc.value.status_code == 425
+
+
+def test_report_lists_the_phase_timings():
+    """Wall clock and cumulative time must both appear: under the fan-out the
+    phases add up to more than the run took, and one number alone misleads."""
+    body = render_markdown_report(
+        summary={"total": 1, "verified": 1, "mismatch": 0,
+                 "not_found": 0, "skipped": 0},
+        results=[],
+        timings={
+            "wall_seconds": 120.0,
+            "cumulative_seconds": 400.0,
+            "phases": {
+                "llm:pick": {"count": 46, "seconds": 300.0, "max_seconds": 30.0},
+                "gate:pick": {"count": 67, "seconds": 0.0, "max_seconds": 0.0},
+            },
+        },
+    )
+    assert "llm:pick" in body
+    assert "46" in body
+    assert "120" in body and "400" in body
+
+
+def test_report_omits_the_timing_section_when_nothing_was_measured():
+    body = render_markdown_report(
+        summary={"total": 0, "verified": 0, "mismatch": 0,
+                 "not_found": 0, "skipped": 0},
+        results=[],
+    )
+    assert "Laufzeit" not in body

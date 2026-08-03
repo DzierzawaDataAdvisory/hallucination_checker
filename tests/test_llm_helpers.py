@@ -5,6 +5,7 @@ import pytest
 from pydantic import BaseModel, TypeAdapter
 
 import config
+import services.timing as timing
 from graph.llm import (
     LLMJSONError,
     _extract_json_payload,
@@ -224,3 +225,44 @@ async def test_supports_type_adapter_for_lists(fake_llm):
     assert len(result) == 2
     assert result[0].status == "a"
     assert result[1].confidence == 0.2
+
+
+# ---------------------------------------------------------------------------
+# Phase timing: attribute a call's cost to the site that made it
+# ---------------------------------------------------------------------------
+
+async def test_call_is_timed_under_its_label(fake_llm):
+    """The three call sites cost very different amounts; a single total says
+    nothing about which gate is worth building."""
+    fake_llm('{"status": "verified", "confidence": 0.9}')
+    run = timing.RunTimings()
+    timing.set_timings(run)
+    try:
+        await llm_json_call("sys", "user", _Result, label="pick")
+    finally:
+        timing.set_timings(None)
+    assert run.snapshot()["phases"]["llm:pick"]["count"] == 1
+
+
+async def test_retries_count_as_one_call(fake_llm):
+    """A retried call is one call site invocation, and its cost is the whole
+    retry budget — that is what the caller waited for."""
+    fake_llm("not json", '{"status": "verified", "confidence": 0.5}')
+    run = timing.RunTimings()
+    timing.set_timings(run)
+    try:
+        await llm_json_call("sys", "user", _Result, label="classify")
+    finally:
+        timing.set_timings(None)
+    assert run.snapshot()["phases"]["llm:classify"]["count"] == 1
+
+
+async def test_unlabelled_calls_are_still_recorded(fake_llm):
+    fake_llm('{"status": "verified", "confidence": 0.9}')
+    run = timing.RunTimings()
+    timing.set_timings(run)
+    try:
+        await llm_json_call("sys", "user", _Result)
+    finally:
+        timing.set_timings(None)
+    assert "llm:unlabelled" in run.snapshot()["phases"]

@@ -17,6 +17,7 @@ from services.external_apis import (
     normalize_crossref,
     normalize_doi,
 )
+from services.timing import count as count_event, timed
 from services.title_search import gather_title_candidates
 from services.url_fetcher import URLFetchError, fetch_url_metadata
 
@@ -243,7 +244,8 @@ async def title_search_workflow(state: GraphState) -> dict:
             )
         }
 
-    candidates = await gather_title_candidates(title, ref.ref_type)
+    with timed("http:candidates"):
+        candidates = await gather_title_candidates(title, ref.ref_type)
     by_source: dict[str, int] = {}
     for c in candidates:
         by_source[c.get("_source") or "?"] = by_source.get(c.get("_source") or "?", 0) + 1
@@ -279,6 +281,7 @@ async def title_search_workflow(state: GraphState) -> dict:
 
     pick = _deterministic_pick(ref, candidates)
     if pick is not None:
+        count_event("gate:pick")
         trace.append(
             f"Deterministisch gewählt: Kandidat [{pick.best_match_index}], "
             f"Titelähnlichkeit {pick.confidence:.2f} — kein LLM-Call nötig."
@@ -289,7 +292,7 @@ async def title_search_workflow(state: GraphState) -> dict:
         )
     else:
         try:
-            pick = await _pick_best_candidate(ref, candidates)
+            pick = await _pick_best_candidate(ref, candidates)  # label: "pick"
         except LLMJSONError as e:
             trace.append(f"LLM-Auswahl fehlgeschlagen: {e}")
             log.warning("ref %d: title-search LLM pick failed — %s", idx, e)
@@ -469,4 +472,5 @@ async def _pick_best_candidate(
             candidates_block="\n".join(block_lines),
         ),
         _PickResult,
+        label="pick",
     )

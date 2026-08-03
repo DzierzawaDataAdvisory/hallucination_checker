@@ -138,3 +138,6 @@ class GraphState(TypedDict, total=False):
     # Snapshot of the runtime config (model, thresholds, …) taken at the
     # end of the run so the report is reproducible even if env vars change.
     run_config: Optional[dict]
+    # Phase timings for this run (services/timing.py). Absent when no collector
+    # was installed — see aggregate_results.
+    timings: Optional[dict]

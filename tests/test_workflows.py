@@ -6,6 +6,7 @@ import pytest
 import config
 from graph.state import Reference
 import graph.workflows as workflows
+import services.timing as timing
 from services.external_apis import ExternalAPIError
 from services.url_fetcher import URLFetchError
 
@@ -251,7 +252,7 @@ async def test_pick_prompt_carries_apa7_name_rule(monkeypatch):
     initial vs. spelled-out given name as a discrepancy."""
     seen = {}
 
-    async def capture_llm(system, user, schema, max_retries=None):
+    async def capture_llm(system, user, schema, max_retries=None, label="unlabelled"):
         seen["user"] = user
         return schema(best_match_index=0, confidence=0.9,
                       discrepancies=[], reasoning="ok")
@@ -536,3 +537,24 @@ async def test_title_search_handles_llm_pick_failure(monkeypatch):
     assert out["pending"].found_metadata is None
     assert "errors" in out
     assert any("kein valides JSON" in e for e in out["errors"])
+
+
+async def test_deterministic_pick_is_counted_for_the_report(monkeypatch):
+    """The report should be able to say how many LLM calls the gate avoided."""
+    async def fake_gather(title, ref_type):
+        return _stub_candidates()
+
+    monkeypatch.setattr(workflows, "gather_title_candidates", fake_gather)
+    monkeypatch.setattr(workflows, "fetch_crossref_metadata", no_enrich)
+
+    run = timing.RunTimings()
+    timing.set_timings(run)
+    try:
+        ref = Reference(raw_text="...", title="Eine Studie über Etwas", year=2021)
+        await workflows.title_search_workflow(_state(ref))
+    finally:
+        timing.set_timings(None)
+
+    phases = run.snapshot()["phases"]
+    assert phases["gate:pick"]["count"] == 1
+    assert "http:candidates" in phases

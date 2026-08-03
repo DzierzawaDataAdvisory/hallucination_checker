@@ -23,6 +23,7 @@ from graph.workflows import doi_workflow, title_search_workflow, url_workflow
 from services.candidate_match import verify_match
 from services.document_parser import extract_bibliography
 from services.ref_splitter import chunk_entries, split_entries
+from services.timing import count as count_event, snapshot as timing_snapshot
 
 
 log = logging.getLogger("referenzpruefer.nodes")
@@ -128,6 +129,7 @@ async def _extract_chunk(
                 EXTRACT_SYSTEM_PROMPT,
                 EXTRACT_CHUNK_USER_TEMPLATE.format(entries_block=block),
                 _CHUNK_REFS_ADAPTER,
+                label="extract",
             )
         except LLMJSONError as e:
             first, last = chunk[0][0], chunk[-1][0]
@@ -166,7 +168,9 @@ async def extract_references(state: GraphState) -> dict:
         # Text didn't segment (exotic citation style) — old whole-text call.
         log.info("extract_references: text did not segment — single-call fallback")
         user = EXTRACT_USER_TEMPLATE.format(literature_text=state["literature_text"])
-        refs = await llm_json_call(EXTRACT_SYSTEM_PROMPT, user, _REFERENCES_ADAPTER)
+        refs = await llm_json_call(
+            EXTRACT_SYSTEM_PROMPT, user, _REFERENCES_ADAPTER, label="extract"
+        )
     by_route = {"doi": 0, "url": 0, "title": 0, "other": 0}
     for r in refs:
         if r.doi:
@@ -418,6 +422,7 @@ async def classify_result(state: GraphState) -> dict:
             threshold=config.VERIFY_MATCH_RATIO,
         )
         if verdict is not None:
+            count_event("gate:classify")
             trace.append(
                 "Klassifikator: deterministische Übereinstimmung "
                 "(Titel + Jahr + alle Autoren) — LLM-Vergleich übersprungen."
@@ -459,6 +464,7 @@ async def classify_result(state: GraphState) -> dict:
                 confidence=pending.confidence,
             ),
             _Classification,
+            label="classify",
         )
     except LLMJSONError as e:
         trace.append(f"LLM-Klassifikation fehlgeschlagen: {e}")
@@ -556,9 +562,21 @@ def aggregate_results(state: GraphState) -> dict:
         "skipped": sum(1 for r in results if r.status == "skipped"),
     }
     log.info("aggregate: %s", summary)
-    return {
+    out = {
         "summary": summary,
         # Capture the config used for this run so the report stays reproducible
         # even if env vars change after the fact.
         "run_config": config.run_config_snapshot(),
     }
+    # Where the run actually went. Absent when nobody installed a collector
+    # (unit tests, scripts) — the key is then simply omitted rather than null,
+    # so a consumer can tell "not measured" from "measured as zero".
+    timings = timing_snapshot()
+    if timings is not None:
+        out["timings"] = timings
+        log.info(
+            "aggregate: wall=%.1fs kumuliert=%.1fs %s",
+            timings["wall_seconds"], timings["cumulative_seconds"],
+            {k: v["count"] for k, v in timings["phases"].items()},
+        )
+    return out

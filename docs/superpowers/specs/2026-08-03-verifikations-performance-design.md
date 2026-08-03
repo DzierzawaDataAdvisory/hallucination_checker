@@ -402,6 +402,33 @@ Wichtig für die Darstellung: **kumulierte Phasenzeit und Wall-Clock getrennt
 ausweisen.** Unter Nebenläufigkeit ist die Summe der Phasenzeiten größer als die
 Wall-Clock; eine einzelne Zahl wäre irreführend.
 
+#### Nachtrag nach Umsetzung (2026-08-03)
+
+Erfasst werden drei Arten von Marken:
+
+| Präfix | Bedeutung | Beispiel |
+|---|---|---|
+| `llm:` | LLM-Call je Aufrufstelle, Retries eingeschlossen | `llm:extract`, `llm:pick`, `llm:classify` |
+| `http:` | Netzwerkphase im Workflow | `http:candidates`, `http:doi`, `http:url` |
+| `gate:` | deterministische Entscheidung **ohne** LLM-Call | `gate:pick`, `gate:classify` |
+
+Die `gate:`-Marken sind der Punkt: sie beantworten „wie viele LLM-Calls hat die
+Optimierung tatsächlich eingespart" direkt aus dem Report, statt aus einer
+Differenz zweier Läufe.
+
+`label` ist ein Parameter von `llm_json_call` und kein Wrapper um die
+Aufrufstellen. Das kostet eine Signaturänderung (17 Test-Doubles mussten den
+Parameter annehmen), garantiert aber, dass **keine** Aufrufstelle aus der
+Abrechnung fallen kann: ein unbenannter Call landet unter `llm:unlabelled`
+statt unsichtbar zu bleiben. Bei einer Instrumentierung, deren einziger Zweck
+Vollständigkeit ist, ist das die richtige Seite des Tauschs.
+
+Ohne installierten Kollektor sind `record`, `count` und `timed` No-ops und
+`aggregate_results` lässt den `timings`-Schlüssel **weg** statt ihn auf `null`
+zu setzen — so unterscheidet ein Konsument „nicht gemessen" von „zu null
+gemessen". Installiert wird der Kollektor in `_run_graph_job` (Web-App) und in
+`scripts/eval_matrix.py`, jeweils direkt neben dem bestehenden Output-Sink.
+
 ---
 
 ## 5. Konfiguration

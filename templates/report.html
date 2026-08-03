@@ -66,6 +66,38 @@
         </details>
         {% endif %}
 
+        {% if timings %}
+        <details class="collapsible">
+            <summary><span class="caret">▸</span> Laufzeit ({{ timings.wall_seconds }} s)</summary>
+            <div class="collapsible__body">
+                <dl class="dl">
+                    <dt>Gesamtdauer</dt><dd>{{ timings.wall_seconds }} s</dd>
+                    <dt>Summe aller Phasen</dt><dd>{{ timings.cumulative_seconds }} s</dd>
+                </dl>
+                <p class="muted">
+                    Die Phasensumme liegt über der Gesamtdauer, weil Referenzen
+                    parallel geprüft werden. <code>gate:</code>-Zeilen zählen
+                    Entscheidungen, die ohne LLM-Aufruf getroffen wurden.
+                </p>
+                <table class="table">
+                    <thead>
+                        <tr><th>Phase</th><th>Anzahl</th><th>Summe (s)</th><th>längste (s)</th></tr>
+                    </thead>
+                    <tbody>
+                        {% for name, p in timings.phases.items() %}
+                        <tr>
+                            <td><span class="badge badge--mono">{{ name }}</span></td>
+                            <td>{{ p.count }}</td>
+                            <td>{{ p.seconds }}</td>
+                            <td>{{ p.max_seconds }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </details>
+        {% endif %}
+
         {% if errors %}
         <details class="collapsible">
             <summary><span class="caret">▸</span> Warnungen während des Laufs ({{ errors|length }})</summary>

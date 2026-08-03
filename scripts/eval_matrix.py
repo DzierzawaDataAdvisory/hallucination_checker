@@ -51,6 +51,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 import config
 from graph import llm as llm_module
 from graph.graph import build_graph
+from services.timing import RunTimings, set_timings
 
 
 SUPPORTED_EXTENSIONS = (".docx", ".pdf")
@@ -104,6 +105,10 @@ async def _run_graph(input_path: str) -> dict:
                 "recursion_limit": 200,
                 "max_concurrency": config.VERIFY_CONCURRENCY,
             }
+            # Phase timings for this cell; aggregate_results puts the snapshot
+            # into the final state, so every eval_out JSON carries the
+            # breakdown next to the verdicts.
+            set_timings(RunTimings())
 
             refs_total = 0
             done = 0
@@ -155,6 +160,9 @@ async def _run_combo(input_path: str, parser: str, model: str) -> dict:
         "summary": summary,
         # Provenance: what the run actually used (cross-check vs requested).
         "run_config": state.get("run_config") or {},
+        # Per-phase breakdown: which call sites the wall clock went into and
+        # how many decisions the deterministic gates took without an LLM.
+        "timings": state.get("timings") or {},
         # Full results for offline inspection of *why* verdicts differ.
         "results": [_serialize(r) for r in (state.get("results") or [])],
         "errors": state.get("errors") or [],
