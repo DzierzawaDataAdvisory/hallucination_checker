@@ -42,12 +42,13 @@ async def gather_title_candidates(
         return []
 
     coros = [
-        fetch_semantic_scholar(title),
         fetch_openalex(title),
         # CrossRef covers all publication types (books included), so — unlike
         # arXiv — it is queried regardless of ref_type.
         fetch_crossref_search(title),
     ]
+    if _semantic_scholar_enabled():
+        coros.append(fetch_semantic_scholar(title))
     if ref_type in {"article", "conference", "unknown"}:
         coros.append(fetch_arxiv(title))
 
@@ -61,11 +62,38 @@ async def gather_title_candidates(
 
 
 # ---------------------------------------------------------------------------
-# Semantic Scholar (rate-limited: 100 req / 5 min unauth → throttle 1–2/s)
+# Semantic Scholar (keyed: 1 req/s; anonymous: 100 req / 5 min — see below)
 # ---------------------------------------------------------------------------
 
+# Without a key S2 answers HTTP 429 to practically every request (measured
+# 2026-08-03 against api.semanticscholar.org). fetch_semantic_scholar then
+# spends ~10s per reference on its three attempts plus 1.5s + 3.0s backoff and
+# still returns nothing — and since gather_title_candidates awaits all sources
+# together, that one dead source dictated the HTTP latency of every reference
+# (~10.2s with it, ~1.5s without). So the source is skipped entirely until a
+# key is configured; CrossRef, OpenAlex and arXiv cover the ground. The fetch
+# function itself stays callable so the keyless path remains testable.
+_s2_skip_logged = False
+
+
+def _semantic_scholar_enabled() -> bool:
+    global _s2_skip_logged
+    if config.S2_API_KEY:
+        return True
+    if not _s2_skip_logged:
+        _s2_skip_logged = True
+        log.info(
+            "Semantic Scholar skipped: no S2_API_KEY set (the anonymous pool "
+            "answers 429). Candidate sources: CrossRef, OpenAlex, arXiv."
+        )
+    return False
+
+
 _s2_last_call: float = 0.0
-_S2_MIN_INTERVAL = 0.5
+# 1 req/s — the rate a key actually buys. The former 0.5 (2 req/s) matched
+# neither the keyed limit nor the anonymous 100 req / 5 min (1 req / 3s), and
+# since the source is now only queried with a key, 1.0 is the correct spacing.
+_S2_MIN_INTERVAL = 1.0
 # Serializes the throttle gate. Under the Send fan-out several title-search
 # workers can call Semantic Scholar concurrently; without the lock they would
 # all read the same `_s2_last_call`, sleep the same amount, and fire together —
@@ -88,6 +116,10 @@ async def _throttle_semantic_scholar() -> None:
 async def fetch_semantic_scholar(title: str, limit: int = 3) -> list[dict]:
     await _throttle_semantic_scholar()
     headers = {"User-Agent": config.USER_AGENT, "Accept": "application/json"}
+    if config.S2_API_KEY:
+        # Keyed requests get a dedicated 1 req/s quota instead of the shared
+        # anonymous pool (which sheds most requests with 429 under load).
+        headers["x-api-key"] = config.S2_API_KEY
     params = {
         "query": title,
         "fields": "title,authors,year,externalIds,venue",
@@ -164,6 +196,9 @@ async def fetch_openalex(title: str, per_page: int = 3) -> list[dict]:
         "filter": f"title.search:{safe_title}",
         "per-page": str(per_page),
     }
+    if config.CONTACT_MAILTO:
+        # Polite pool. Anonymous search is load-shed with HTTP 503.
+        params["mailto"] = config.CONTACT_MAILTO
     async with httpx.AsyncClient(timeout=config.API_TIMEOUT_SECONDS) as client:
         for attempt in range(config.MAX_API_RETRIES):
             started = time.monotonic()
@@ -183,6 +218,14 @@ async def fetch_openalex(title: str, per_page: int = 3) -> list[dict]:
                 if 400 <= resp.status_code < 500 and resp.status_code != 429:
                     log.info("OpenAlex HTTP %d for title=%r — no retry",
                              resp.status_code, title)
+                    return []
+                if resp.status_code == 503 and not config.CONTACT_MAILTO:
+                    # Load shedding of anonymous search — policy, not a blip;
+                    # retrying without a mailto cannot succeed within seconds.
+                    log.warning(
+                        "OpenAlex 503 (anonymous search load-shed) — no retry; "
+                        "set CONTACT_MAILTO to join the polite pool"
+                    )
                     return []
             except httpx.RequestError as e:
                 log.warning(
@@ -242,7 +285,12 @@ async def fetch_arxiv(title: str, max_results: int = 3) -> list[dict]:
         "search_query": f"ti:{title}",
         "max_results": str(max_results),
     }
-    async with httpx.AsyncClient(timeout=config.API_TIMEOUT_SECONDS) as client:
+    # follow_redirects: arXiv has answered plain-http requests with 301 for a
+    # while; follow defensively so a future endpoint move doesn't silently
+    # zero this source again.
+    async with httpx.AsyncClient(
+        timeout=config.API_TIMEOUT_SECONDS, follow_redirects=True
+    ) as client:
         for attempt in range(config.MAX_API_RETRIES):
             started = time.monotonic()
             try:
@@ -333,6 +381,8 @@ async def fetch_crossref_search(title: str, rows: int = 3) -> list[dict]:
         "rows": str(rows),
         "select": "DOI,title,author,issued,container-title,publisher,type,volume,issue,page",
     }
+    if config.CONTACT_MAILTO:
+        params["mailto"] = config.CONTACT_MAILTO  # polite pool: faster, stabler
     async with httpx.AsyncClient(timeout=config.API_TIMEOUT_SECONDS) as client:
         for attempt in range(config.MAX_API_RETRIES):
             started = time.monotonic()
