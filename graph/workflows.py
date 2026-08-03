@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 import config
 from graph.llm import LLMJSONError, llm_json_call
 from graph.state import GraphState, Pending, Reference
+from services.candidate_match import dedupe_candidates, pick_unambiguous, title_ratio
 from services.external_apis import (
     ExternalAPIError,
     fetch_crossref_metadata,
@@ -265,26 +266,48 @@ async def title_search_workflow(state: GraphState) -> dict:
             )
         }
 
-    try:
-        pick = await _pick_best_candidate(ref, candidates)
-    except LLMJSONError as e:
-        trace.append(f"LLM-Auswahl fehlgeschlagen: {e}")
-        log.warning("ref %d: title-search LLM pick failed — %s", idx, e)
-        return {
-            "pending": Pending(
-                workflow="title_search",
-                found_metadata=None,
-                discrepancies=[f"LLM-Auswahl fehlgeschlagen: {e}"],
-                confidence=0.0,
-                trace=trace,
-            ),
-            "errors": [f"Titelsuche-Auswahl: {e}"],
-        }
+    # Duplicates are routine (CrossRef repeats works, OpenAlex and CrossRef
+    # overlap) and each one ties the deterministic gate's margin, forcing an
+    # LLM call to choose between two identical records.
+    n_raw = len(candidates)
+    candidates = dedupe_candidates(candidates)
+    if len(candidates) < n_raw:
+        trace.append(
+            f"{n_raw - len(candidates)} doppelte Kandidaten zusammengefasst "
+            f"({len(candidates)} verbleiben)."
+        )
 
-    trace.append(
-        f"LLM-Auswahl: best_match_index={pick.best_match_index}, "
-        f"Konfidenz={pick.confidence:.2f} — {pick.reasoning or '—'}"
-    )
+    pick = _deterministic_pick(ref, candidates)
+    if pick is not None:
+        trace.append(
+            f"Deterministisch gewählt: Kandidat [{pick.best_match_index}], "
+            f"Titelähnlichkeit {pick.confidence:.2f} — kein LLM-Call nötig."
+        )
+        log.info(
+            "ref %d: deterministic pick idx=%d ratio=%.2f",
+            idx, pick.best_match_index, pick.confidence,
+        )
+    else:
+        try:
+            pick = await _pick_best_candidate(ref, candidates)
+        except LLMJSONError as e:
+            trace.append(f"LLM-Auswahl fehlgeschlagen: {e}")
+            log.warning("ref %d: title-search LLM pick failed — %s", idx, e)
+            return {
+                "pending": Pending(
+                    workflow="title_search",
+                    found_metadata=None,
+                    discrepancies=[f"LLM-Auswahl fehlgeschlagen: {e}"],
+                    confidence=0.0,
+                    trace=trace,
+                ),
+                "errors": [f"Titelsuche-Auswahl: {e}"],
+            }
+
+        trace.append(
+            f"LLM-Auswahl: best_match_index={pick.best_match_index}, "
+            f"Konfidenz={pick.confidence:.2f} — {pick.reasoning or '—'}"
+        )
 
     if (
         pick.best_match_index is None
@@ -392,6 +415,37 @@ def _summarize_candidate(c: dict, idx: int) -> dict:
         "doi": c.get("doi"),
         "url": c.get("url"),
     }
+
+
+def _deterministic_pick(
+    ref: Reference, candidates: list[dict]
+) -> Optional[_PickResult]:
+    """The non-LLM sibling of `_pick_best_candidate`: settle the choice by
+    title similarity when exactly one candidate stands out, otherwise hand the
+    decision back to the model.
+
+    Returns None on every unclear case — nothing here guesses. A wrong pick
+    would still be caught downstream (`classify_result` compares the chosen
+    metadata against the reference), but the point of the gate is that it only
+    fires where there is nothing left to decide.
+    """
+    if not config.DETERMINISTIC_PICK:
+        return None
+    title = ref.title or ""
+    index = pick_unambiguous(
+        title,
+        candidates,
+        threshold=config.PICK_MATCH_RATIO,
+        margin=config.PICK_MATCH_MARGIN,
+    )
+    if index is None:
+        return None
+    return _PickResult(
+        best_match_index=index,
+        confidence=title_ratio(title, str(candidates[index].get("title") or "")),
+        discrepancies=[],
+        reasoning="Deterministisch gewählt: Titel stimmt eindeutig überein.",
+    )
 
 
 async def _pick_best_candidate(

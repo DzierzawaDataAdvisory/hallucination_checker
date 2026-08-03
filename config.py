@@ -30,6 +30,29 @@ LLM_JSON_MAX_RETRIES = int(os.environ.get("LLM_JSON_MAX_RETRIES", "2"))
 # per-slot context window sane.
 VERIFY_CONCURRENCY = max(1, int(os.environ.get("VERIFY_CONCURRENCY", "4")))
 
+# Extraction is chunked: the bibliography is split at detected entry starts
+# into chunks of at most this many characters, each parsed by its own LLM call
+# (run concurrently, capped by VERIFY_CONCURRENCY). Smaller chunks → more
+# parallelism and a smaller retry blast radius, but more prompt overhead.
+# ~4000 chars ≈ 15–20 bibliography entries.
+EXTRACT_CHUNK_CHARS = max(500, int(os.environ.get("EXTRACT_CHUNK_CHARS", "4000")))
+
+# Skip the classify LLM call when the found metadata matches the reference
+# deterministically (title fuzzy-equal AND year equal AND first-author surname
+# present in the found author list). Saves one LLM call for every clean hit;
+# ambiguous cases still go to the LLM. Set 0 to always classify via LLM.
+DETERMINISTIC_VERIFY = os.environ.get("DETERMINISTIC_VERIFY", "1").lower() in ("1", "true", "yes", "on")
+
+# Skip the title-search LLM picker when exactly one candidate's title matches
+# unambiguously — the best similarity clears PICK_MATCH_RATIO *and* leads the
+# runner-up by PICK_MATCH_MARGIN. Replayed against 126 real references
+# (2026-08-03) this settled 67 of 113 picks and chose a different work than
+# the LLM in none of them; raising the ratio to 0.95/0.98 only lowered
+# coverage. Set 0 to always ask the model.
+DETERMINISTIC_PICK = os.environ.get("DETERMINISTIC_PICK", "1").lower() in ("1", "true", "yes", "on")
+PICK_MATCH_RATIO = float(os.environ.get("PICK_MATCH_RATIO", "0.92"))
+PICK_MATCH_MARGIN = float(os.environ.get("PICK_MATCH_MARGIN", "0.05"))
+
 USER_AGENT = "ReferenzPruefer/1.0 (lokale Abschlussarbeitspruefung)"
 
 DOI_API_URL = "https://doi.org/{doi}"
@@ -41,7 +64,19 @@ CROSSREF_API_URL = "https://api.crossref.org/works/{doi}"
 CROSSREF_SEARCH_URL = "https://api.crossref.org/works"
 SEMANTIC_SCHOLAR_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
 OPENALEX_URL = "https://api.openalex.org/works"
-ARXIV_URL = "http://export.arxiv.org/api/query"
+# https, not http: the http endpoint answers 301 and our clients don't follow
+# redirects by default — every arXiv search silently returned nothing.
+ARXIV_URL = "https://export.arxiv.org/api/query"
+
+# Contact e-mail for the "polite pools" of OpenAlex and CrossRef. Both services
+# prioritize requests that carry a mailto identifier; OpenAlex outright rejects
+# anonymous search with HTTP 503 under load ("Anonymous search is temporarily
+# rate-limited"). Empty → anonymous (OpenAlex then contributes nothing when
+# their load shedding is active).
+CONTACT_MAILTO = os.environ.get("CONTACT_MAILTO", "")
+# Optional Semantic Scholar API key (free to request): a reliable 1 req/s
+# instead of the shared anonymous pool, which 429s most requests under load.
+S2_API_KEY = os.environ.get("S2_API_KEY", "")
 
 CHECKPOINT_DB_PATH = os.environ.get("CHECKPOINT_DB_PATH", "checkpoints.db")
 UPLOAD_DIR = os.environ.get("UPLOAD_DIR", "uploads")
@@ -92,4 +127,9 @@ def run_config_snapshot() -> dict:
         "llm_json_max_retries": LLM_JSON_MAX_RETRIES,
         "pdf_parser": PDF_PARSER,
         "verify_concurrency": VERIFY_CONCURRENCY,
+        "extract_chunk_chars": EXTRACT_CHUNK_CHARS,
+        "deterministic_verify": DETERMINISTIC_VERIFY,
+        "deterministic_pick": DETERMINISTIC_PICK,
+        "pick_match_ratio": PICK_MATCH_RATIO,
+        "pick_match_margin": PICK_MATCH_MARGIN,
     }

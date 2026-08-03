@@ -143,6 +143,14 @@ Eindeutigkeitsmarge):
 Null Abweichungen bei allen drei Schwellen: wo der Titel eindeutig passt, wählt
 der LLM ohnehin genau diesen Kandidaten.
 
+**Nachtrag nach Umsetzung (2026-08-03):** dieselbe Replay-Messung gegen den
+implementierten `_deterministic_pick` inklusive `dedupe_candidates` ergibt
+**67 von 113** statt 55 — wieder bei null abweichenden Entscheidungen. Die
+Dedup-Stufe ist also für 12 Referenzen allein verantwortlich: dort war die
+Wahl eindeutig, aber ein doppelter Treffer hatte die Marge gebunden. Der
+Identitätsvergleich muss dabei über den DOI laufen, nicht über den Rohtitel —
+Dubletten unterscheiden sich regelmäßig nur in der Groß-/Kleinschreibung.
+
 ### B6 — Die 6 Kipp-Fälle des Classify-Gates sprechen mehrheitlich für das Gate
 
 | Fall | LLM-Urteil | Bewertung |
