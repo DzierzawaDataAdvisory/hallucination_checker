@@ -398,16 +398,25 @@ Neue Tests in `tests/test_candidate_match.py`:
 - `verify_match`: die 6 Kipp-Fälle aus B6 als Fixtures, mit den hier
   festgelegten Sollergebnissen
 
-Erweiterungen in `tests/test_title_search.py`:
+Erweiterungen in `tests/test_source_fixes.py` (dort liegen bereits die
+HTTP-Tests der vorherigen Quellen-Reparaturen — https, Redirects,
+mailto-Plumbing, S2-Key-Header):
 
-- arXiv-Query enthält den gequoteten Titel (Request-Assertion, gemockt)
+- arXiv-Query enthält den Titel **in Anführungszeichen** (Request-Assertion, gemockt)
+- Anführungszeichen im Titel werden vor dem Einbetten entfernt
 - `gather_title_candidates` ruft S2 **nicht** auf, wenn `S2_API_KEY` leer ist
 - `gather_title_candidates` ruft S2 auf, wenn ein Key gesetzt ist
+
+Erweiterungen in `tests/test_workflows.py`:
+
+- `title_search_workflow` macht keinen LLM-Call, wenn `pick_unambiguous` greift
+- bei zwei fast gleich guten Kandidaten läuft `_pick_best_candidate` wie bisher
+- `DETERMINISTIC_PICK=0` erzwingt den LLM-Pfad
 
 Erweiterungen in `tests/test_nodes.py`:
 
 - `classify_result` macht keinen LLM-Call, wenn `verify_match` greift
-- Volume-Abweichung ⇒ `verified` **mit** `discrepancies`-Eintrag (4.4)
+- Volume-Abweichung ⇒ `verified` **mit** `discrepancies`-Eintrag im Format aus 4.4
 
 Regressionsschutz: die bestehende Suite (226 Tests) muss grün bleiben.
 
