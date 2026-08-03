@@ -96,6 +96,36 @@ async def test_arxiv_url_is_https():
     assert config.ARXIV_URL.startswith("https://")
 
 
+async def test_arxiv_quotes_the_title(monkeypatch):
+    """Unquoted, arXiv splits a multi-word ti: value into separate tokens and
+    answers with unrelated papers for every search (measured 2026-08-03:
+    ti:Attention Is All You Need returned "Quit When You Can…" and "GAN
+    Vocoder…"). The quoted phrase returns the paper itself at rank 1."""
+    seen = {}
+
+    def handler(request):
+        seen["q"] = request.url.params.get("search_query")
+        return httpx.Response(200, text=ATOM_EMPTY)
+
+    _install_mock_transport(monkeypatch, ts, handler)
+    await ts.fetch_arxiv("Attention Is All You Need")
+    assert seen["q"] == 'ti:"Attention Is All You Need"'
+
+
+async def test_arxiv_drops_quotes_inside_the_title(monkeypatch):
+    """A double quote in the title would close the phrase early and break the
+    query — German bibliography titles carry them regularly."""
+    seen = {}
+
+    def handler(request):
+        seen["q"] = request.url.params.get("search_query")
+        return httpx.Response(200, text=ATOM_EMPTY)
+
+    _install_mock_transport(monkeypatch, ts, handler)
+    await ts.fetch_arxiv('Der Begriff "Datenqualitaet" im Kontext')
+    assert seen["q"] == 'ti:"Der Begriff Datenqualitaet im Kontext"'
+
+
 async def test_arxiv_follows_redirects(monkeypatch):
     hops = []
 

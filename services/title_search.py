@@ -279,10 +279,15 @@ _ATOM_NS = "{http://www.w3.org/2005/Atom}"
 
 async def fetch_arxiv(title: str, max_results: int = 3) -> list[dict]:
     headers = {"User-Agent": config.USER_AGENT}
-    # arXiv expects the search query as a plain string; their parser handles
-    # quoting internally. Stick to the title field.
+    # Quote the phrase. arXiv's parser splits an unquoted multi-word ti: value
+    # into separate tokens, which made every search return unrelated papers
+    # (measured 2026-08-03: `ti:Attention Is All You Need` → "Quit When You
+    # Can…", "GAN Vocoder…"; `ti:"Attention Is All You Need"` → the paper
+    # itself at rank 1). A double quote inside the title would close the
+    # phrase early, so quotes are dropped and whitespace collapsed.
+    safe_title = " ".join(title.replace('"', " ").split())
     params = {
-        "search_query": f"ti:{title}",
+        "search_query": f'ti:"{safe_title}"',
         "max_results": str(max_results),
     }
     # follow_redirects: arXiv has answered plain-http requests with 301 for a
