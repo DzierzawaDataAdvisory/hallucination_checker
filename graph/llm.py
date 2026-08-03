@@ -26,6 +26,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import TypeAdapter, ValidationError
 
 import config
+from services.timing import timed
 
 
 log = logging.getLogger("referenzpruefer.llm")
@@ -140,6 +141,22 @@ async def _stream_call(llm: ChatOpenAI, messages: list, sink: OutputSink) -> str
 
 
 async def llm_json_call(
+    system_prompt: str,
+    user_prompt: str,
+    schema: type[T] | TypeAdapter[T],
+    max_retries: int | None = None,
+    label: str = "unlabelled",
+) -> T:
+    """`label` names the call site ("extract" / "pick" / "classify") for the
+    phase timings. The three cost very different amounts, and a single LLM
+    total would not say which deterministic gate is worth building. The whole
+    call including retries is timed as one invocation — that is what the
+    caller waited for."""
+    with timed(f"llm:{label}"):
+        return await _llm_json_call(system_prompt, user_prompt, schema, max_retries)
+
+
+async def _llm_json_call(
     system_prompt: str,
     user_prompt: str,
     schema: type[T] | TypeAdapter[T],

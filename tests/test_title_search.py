@@ -5,6 +5,7 @@ import asyncio
 
 import pytest
 
+import config
 import services.title_search as ts
 
 
@@ -207,6 +208,10 @@ def test_normalize_crossref_search_empty_and_malformed():
 # ---------------------------------------------------------------------------
 
 async def test_gather_combines_results_from_all_sources(monkeypatch):
+    # Semantic Scholar is only queried with a key (see _semantic_scholar_enabled);
+    # this test is about the fan-in, so enable every source.
+    monkeypatch.setattr(config, "S2_API_KEY", "test-key")
+
     async def fake_s2(title, limit=3):
         return [{"title": "S2 hit", "_source": "semantic_scholar"}]
 

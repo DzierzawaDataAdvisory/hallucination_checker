@@ -17,6 +17,22 @@
 - API-Retries: {{ run_config.max_api_retries }}
 - LLM-JSON-Retries: {{ run_config.llm_json_max_retries }}
 {% endif %}
+{% if timings %}
+
+## Laufzeit
+
+- Gesamtdauer (Wall-Clock): {{ timings.wall_seconds }} s
+- Summe aller Phasen: {{ timings.cumulative_seconds }} s
+
+Die Phasensumme liegt über der Gesamtdauer, weil Referenzen parallel geprüft werden.
+`gate:`-Zeilen zählen Entscheidungen, die ohne LLM-Aufruf getroffen wurden.
+
+| Phase | Anzahl | Summe (s) | längste (s) |
+|---|--:|--:|--:|
+{% for name, p in timings.phases.items() %}
+| `{{ name }}` | {{ p.count }} | {{ p.seconds }} | {{ p.max_seconds }} |
+{% endfor %}
+{% endif %}
 {% if errors %}
 
 ## Warnungen während des Laufs

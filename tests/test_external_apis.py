@@ -60,3 +60,24 @@ def test_title_as_string_not_list():
     message = {"title": "Plain Title"}
     out = normalize_crossref(message)
     assert out["title"] == "Plain Title"
+
+
+def test_html_entities_are_decoded():
+    """CrossRef returns '&amp;' literally. Left encoded it both skews the
+    deterministic title comparison and shows up verbatim in the report — the
+    real record for 10.1007/s12599-010-0123-7 reads "Business &amp;
+    Information Systems Engineering"."""
+    out = normalize_crossref({
+        "title": ["Science of Business &amp; Information Systems Engineering"],
+        "container-title": ["Business &amp; Information Systems Engineering"],
+        "publisher": "Springer Science &amp; Business Media",
+        "author": [{"family": "Winter", "given": "Robert"}],
+    })
+    assert out["title"] == "Science of Business & Information Systems Engineering"
+    assert out["container_title"] == "Business & Information Systems Engineering"
+    assert out["publisher"] == "Springer Science & Business Media"
+
+
+def test_decoding_leaves_plain_text_untouched():
+    out = normalize_crossref({"title": ["Profiling relational data: a survey"]})
+    assert out["title"] == "Profiling relational data: a survey"

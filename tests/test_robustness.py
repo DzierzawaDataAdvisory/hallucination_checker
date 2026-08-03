@@ -130,7 +130,7 @@ async def test_url_fetch_under_cap_succeeds(monkeypatch):
 async def test_classify_caps_verified_when_metadata_too_thin(monkeypatch):
     """LLM saying 'verified' on a single-signal metadata blob (e.g., just a
     title from a bare og:title page) must be downgraded to mismatch."""
-    async def fake_llm(system, user, schema, max_retries=None):
+    async def fake_llm(system, user, schema, max_retries=None, label="unlabelled"):
         return schema(status="verified", final_confidence=0.9, reasoning="passt")
 
     monkeypatch.setattr(nodes, "llm_json_call", fake_llm)
@@ -157,7 +157,7 @@ async def test_classify_caps_verified_when_metadata_too_thin(monkeypatch):
 
 async def test_classify_does_not_cap_when_metadata_is_rich(monkeypatch):
     """Two or more signals (title + year here) → no downgrade."""
-    async def fake_llm(system, user, schema, max_retries=None):
+    async def fake_llm(system, user, schema, max_retries=None, label="unlabelled"):
         return schema(status="verified", final_confidence=0.9, reasoning="passt")
 
     monkeypatch.setattr(nodes, "llm_json_call", fake_llm)
@@ -179,7 +179,7 @@ async def test_classify_does_not_cap_when_metadata_is_rich(monkeypatch):
 
 async def test_classify_does_not_cap_mismatch(monkeypatch):
     """The cap only triggers on 'verified' — mismatch stays mismatch."""
-    async def fake_llm(system, user, schema, max_retries=None):
+    async def fake_llm(system, user, schema, max_retries=None, label="unlabelled"):
         return schema(status="mismatch", final_confidence=0.4, reasoning="weicht ab")
 
     monkeypatch.setattr(nodes, "llm_json_call", fake_llm)

@@ -34,6 +34,7 @@ def render_markdown_report(
     results: Optional[Iterable] = None,
     errors: Optional[Iterable[str]] = None,
     run_config: Optional[dict] = None,
+    timings: Optional[dict] = None,
 ) -> str:
     """Render the final state dict as a Markdown string.
 
@@ -46,4 +47,5 @@ def render_markdown_report(
         results=list(results or []),
         errors=list(errors or []),
         run_config=run_config or {},
+        timings=timings or {},
     )

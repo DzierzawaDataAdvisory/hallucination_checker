@@ -22,6 +22,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 import config
 from graph.graph import build_graph
 from graph.llm import set_output_sink
+from services.timing import RunTimings, set_timings
 from services.docx_parser import LiteratureSectionNotFound
 from services.report_markdown import render_markdown_report
 
@@ -324,6 +325,7 @@ async def report_page(request: Request, job_id: str):
             "summary": final_state.get("summary") or {},
             "errors": final_state.get("errors") or [],
             "run_config": final_state.get("run_config") or {},
+            "timings": final_state.get("timings") or {},
         },
     )
 
@@ -342,6 +344,7 @@ async def report_download(request: Request, job_id: str):
         results=final_state.get("results"),
         errors=final_state.get("errors"),
         run_config=final_state.get("run_config"),
+        timings=final_state.get("timings"),
     )
     filename = f"referenzbericht-{job_id[:8]}.md"
     return Response(
@@ -533,6 +536,11 @@ async def _run_graph_job(app: FastAPI, job_id: str, document_path: str) -> None:
         concurrency = 1
     else:
         concurrency = config.VERIFY_CONCURRENCY
+    # Phase timings for this job. Same ContextVar reasoning as the sink above:
+    # set inside the coroutine, so the fan-out workers reach this job's
+    # collector and a concurrent job reaches its own. aggregate_results reads
+    # the snapshot at the end of the run and puts it into the final state.
+    set_timings(RunTimings())
     initial: dict[str, Any] = {
         "docx_path": document_path,
         "literature_text": "",
