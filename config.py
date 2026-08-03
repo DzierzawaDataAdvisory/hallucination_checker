@@ -53,6 +53,12 @@ DETERMINISTIC_PICK = os.environ.get("DETERMINISTIC_PICK", "1").lower() in ("1", 
 PICK_MATCH_RATIO = float(os.environ.get("PICK_MATCH_RATIO", "0.92"))
 PICK_MATCH_MARGIN = float(os.environ.get("PICK_MATCH_MARGIN", "0.05"))
 
+# Title similarity DETERMINISTIC_VERIFY demands before it will call a hit
+# verified without asking the LLM. Same value as the pick gate, but a separate
+# knob: the two decisions differ in what a wrong answer costs (a wrong pick is
+# still checked by classify afterwards, a wrong verify is the final verdict).
+VERIFY_MATCH_RATIO = float(os.environ.get("VERIFY_MATCH_RATIO", "0.92"))
+
 USER_AGENT = "ReferenzPruefer/1.0 (lokale Abschlussarbeitspruefung)"
 
 DOI_API_URL = "https://doi.org/{doi}"
@@ -132,4 +138,5 @@ def run_config_snapshot() -> dict:
         "deterministic_pick": DETERMINISTIC_PICK,
         "pick_match_ratio": PICK_MATCH_RATIO,
         "pick_match_margin": PICK_MATCH_MARGIN,
+        "verify_match_ratio": VERIFY_MATCH_RATIO,
     }

@@ -7,13 +7,22 @@ import logging
 from typing import Optional
 
 from langgraph.types import Send
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
 import config
 from graph.llm import LLMJSONError, llm_json_call
-from graph.state import GraphState, Pending, Reference, VerificationResult
+from graph.state import (
+    GraphState,
+    Pending,
+    Reference,
+    RefType,
+    VerificationResult,
+    coerce_ref_type,
+)
 from graph.workflows import doi_workflow, title_search_workflow, url_workflow
+from services.candidate_match import verify_match
 from services.document_parser import extract_bibliography
+from services.ref_splitter import chunk_entries, split_entries
 
 
 log = logging.getLogger("referenzpruefer.nodes")
@@ -63,9 +72,101 @@ TEXT:
 _REFERENCES_ADAPTER = TypeAdapter(list[Reference])
 
 
+# Chunked extraction: entries are pre-split deterministically (ref_splitter),
+# so the LLM no longer echoes raw_text — that echo was ~half the output tokens
+# of the old whole-bibliography call. Instead each object names its source
+# entry by number and raw_text is attached from the input afterwards.
+EXTRACT_CHUNK_USER_TEMPLATE = """Unten stehen nummerierte Literatureinträge ([N] = Eintragsnummer).
+Extrahiere aus JEDEM Eintrag die Literaturangabe als JSON-Objekt mit den Feldern:
+  entry (int — die Eintragsnummer), authors (Liste von Strings), title, year (int),
+  doi, url, journal, volume, pages, publisher, isbn, ref_type.
+
+ref_type ist genau einer dieser Werte: "article", "book", "website", "conference", "unknown".
+Setze unbekannte Felder auf null. Erfinde keine Werte.
+Enthält ein Eintrag ausnahmsweise mehrere Literaturangaben, erzeuge mehrere Objekte
+mit derselben entry-Nummer. Gib das Ergebnis als JSON-Array zurück.
+
+EINTRÄGE:
+{entries_block}"""
+
+
+class _ChunkRef(BaseModel):
+    """One extracted reference in the chunked format: `Reference` minus
+    raw_text (reattached from the source entry) plus the entry number."""
+
+    model_config = ConfigDict(coerce_numbers_to_str=True)
+
+    _coerce_ref_type = field_validator("ref_type", mode="before")(coerce_ref_type)
+
+    entry: int
+    authors: list[str] = Field(default_factory=list)
+    title: Optional[str] = None
+    year: Optional[int] = None
+    doi: Optional[str] = None
+    url: Optional[str] = None
+    journal: Optional[str] = None
+    volume: Optional[str] = None
+    pages: Optional[str] = None
+    publisher: Optional[str] = None
+    isbn: Optional[str] = None
+    ref_type: RefType = "unknown"
+
+
+_CHUNK_REFS_ADAPTER = TypeAdapter(list[_ChunkRef])
+
+
+async def _extract_chunk(
+    chunk: list[tuple[int, str]], sem: asyncio.Semaphore
+) -> tuple[list[Reference], str | None]:
+    """Extract one chunk of numbered entries. Returns (refs, error) — a failed
+    chunk reports an error string instead of aborting the whole extraction."""
+    entry_texts = dict(chunk)
+    block = "\n".join(f"[{i}] {text}" for i, text in chunk)
+    async with sem:
+        try:
+            parsed = await llm_json_call(
+                EXTRACT_SYSTEM_PROMPT,
+                EXTRACT_CHUNK_USER_TEMPLATE.format(entries_block=block),
+                _CHUNK_REFS_ADAPTER,
+            )
+        except LLMJSONError as e:
+            first, last = chunk[0][0], chunk[-1][0]
+            log.warning("extract chunk [%d..%d] failed: %s", first, last, e)
+            return [], f"Extraktion der Einträge {first + 1}–{last + 1} fehlgeschlagen: {e}"
+    refs: list[Reference] = []
+    for item in sorted(parsed, key=lambda p: p.entry):
+        raw = entry_texts.get(item.entry)
+        if raw is None:
+            log.warning(
+                "extract chunk: LLM referenced unknown entry %d — using title as raw_text",
+                item.entry,
+            )
+            raw = item.title or "—"
+        refs.append(
+            Reference(raw_text=raw, **item.model_dump(exclude={"entry"}))
+        )
+    return refs, None
+
+
 async def extract_references(state: GraphState) -> dict:
-    user = EXTRACT_USER_TEMPLATE.format(literature_text=state["literature_text"])
-    refs = await llm_json_call(EXTRACT_SYSTEM_PROMPT, user, _REFERENCES_ADAPTER)
+    entries = split_entries(state["literature_text"])
+    errors: list[str] = []
+    if entries:
+        chunks = chunk_entries(entries, config.EXTRACT_CHUNK_CHARS)
+        log.info(
+            "extract_references: %d entries → %d chunks (≤%d chars), concurrency=%d",
+            len(entries), len(chunks), config.EXTRACT_CHUNK_CHARS,
+            config.VERIFY_CONCURRENCY,
+        )
+        sem = asyncio.Semaphore(config.VERIFY_CONCURRENCY)
+        outcomes = await asyncio.gather(*(_extract_chunk(c, sem) for c in chunks))
+        refs = [r for chunk_refs, _ in outcomes for r in chunk_refs]
+        errors = [err for _, err in outcomes if err]
+    else:
+        # Text didn't segment (exotic citation style) — old whole-text call.
+        log.info("extract_references: text did not segment — single-call fallback")
+        user = EXTRACT_USER_TEMPLATE.format(literature_text=state["literature_text"])
+        refs = await llm_json_call(EXTRACT_SYSTEM_PROMPT, user, _REFERENCES_ADAPTER)
     by_route = {"doi": 0, "url": 0, "title": 0, "other": 0}
     for r in refs:
         if r.doi:
@@ -81,7 +182,10 @@ async def extract_references(state: GraphState) -> dict:
         len(refs), by_route["doi"], by_route["url"],
         by_route["title"], by_route["other"],
     )
-    return {"raw_references": refs, "current_index": 0}
+    out: dict = {"raw_references": refs, "current_index": 0}
+    if errors:
+        out["errors"] = errors
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -240,6 +344,14 @@ Antworte als JSON-Objekt:
 _VALID_STATUSES = {"verified", "mismatch", "not_found"}
 
 
+# --- deterministic pre-classification -------------------------------------
+# A clean hit doesn't need an LLM to call it verified: `verify_match`
+# (services/candidate_match.py) requires title similarity, an identical year
+# and every cited author present in the record, and returns None on anything
+# less. The asymmetry is the point — a false "verified" costs the reviewer's
+# trust, a false fall-through costs one LLM call.
+
+
 def _count_signal_fields(meta: Optional[dict]) -> int:
     """Count comparable signals in the found metadata. Title alone is too
     thin to call something verified — we want at least two of the four
@@ -298,6 +410,43 @@ async def classify_result(state: GraphState) -> dict:
             trace=trace,
         )
         return _advance_with(state, result)
+
+    if config.DETERMINISTIC_VERIFY and not pending.discrepancies:
+        verdict = verify_match(
+            ref.model_dump(),
+            pending.found_metadata,
+            threshold=config.VERIFY_MATCH_RATIO,
+        )
+        if verdict is not None:
+            trace.append(
+                "Klassifikator: deterministische Übereinstimmung "
+                "(Titel + Jahr + alle Autoren) — LLM-Vergleich übersprungen."
+            )
+            # Detail-field differences (volume, pages) never overturn the
+            # verdict: the source demonstrably exists, which is the question
+            # this application answers. They are surfaced as notes so the
+            # reviewer sees a citation error without it being filed next to a
+            # fabricated source. See the spec section "Volume-/Seiten-Policy".
+            if verdict.notes:
+                trace.append(
+                    "Abweichende Detailfelder vermerkt (Status bleibt verified): "
+                    + "; ".join(verdict.notes)
+                )
+            log.info(
+                "ref %d: classify → verified (deterministic, no LLM, %d Hinweise)",
+                idx, len(verdict.notes),
+            )
+            result = VerificationResult(
+                reference=ref,
+                status="verified",
+                confidence=max(pending.confidence, 0.95),
+                workflow_used=pending.workflow,
+                found_metadata=pending.found_metadata,
+                discrepancies=list(verdict.notes),
+                reasoning=verdict.reasoning,
+                trace=trace,
+            )
+            return _advance_with(state, result)
 
     trace.append("Klassifikator: LLM-Vergleich Referenz ↔ Metadaten gestartet.")
     try:

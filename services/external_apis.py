@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 import time
 from typing import Optional
@@ -57,13 +58,16 @@ async def fetch_crossref_metadata(doi: str) -> Optional[dict]:
         "Accept": "application/json",
     }
     url = config.CROSSREF_API_URL.format(doi=doi.strip())
+    params = {"mailto": config.CONTACT_MAILTO} if config.CONTACT_MAILTO else None
 
     async with httpx.AsyncClient(timeout=config.API_TIMEOUT_SECONDS) as client:
         last_exc: Exception | None = None
         for attempt in range(config.MAX_API_RETRIES):
             started = time.monotonic()
             try:
-                resp = await client.get(url, headers=headers, follow_redirects=True)
+                resp = await client.get(
+                    url, params=params, headers=headers, follow_redirects=True
+                )
                 elapsed = time.monotonic() - started
                 log.debug(
                     "GET %s → %d (%.2fs, attempt %d/%d)",
@@ -98,6 +102,13 @@ async def fetch_crossref_metadata(doi: str) -> Optional[dict]:
         )
 
 
+def _decode(value):
+    """CrossRef ships HTML entities in text fields — `Business &amp; …`. Left
+    encoded they skew the deterministic title comparison and appear verbatim
+    in the report."""
+    return html.unescape(value) if isinstance(value, str) else value
+
+
 def normalize_crossref(message: dict) -> dict:
     """Pull the commonly-used fields out of CrossRef's `message` envelope
     into a flat dict that's easier to compare and to feed to the LLM."""
@@ -107,15 +118,17 @@ def normalize_crossref(message: dict) -> dict:
     container = message.get("container-title")
     if isinstance(container, list) and container:
         container = container[0]
+    title = _decode(title)
+    container = _decode(container)
 
     authors: list[str] = []
     for a in message.get("author", []) or []:
         family = (a.get("family") or "").strip()
         given = (a.get("given") or "").strip()
         if family and given:
-            authors.append(f"{family}, {given}")
+            authors.append(_decode(f"{family}, {given}"))
         elif family:
-            authors.append(family)
+            authors.append(_decode(family))
 
     year: Optional[int] = None
     issued = message.get("issued") or {}
@@ -132,7 +145,7 @@ def normalize_crossref(message: dict) -> dict:
         "authors": authors,
         "year": year,
         "doi": message.get("DOI"),
-        "publisher": message.get("publisher"),
+        "publisher": _decode(message.get("publisher")),
         "volume": message.get("volume"),
         "issue": message.get("issue"),
         "page": message.get("page"),

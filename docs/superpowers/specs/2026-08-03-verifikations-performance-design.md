@@ -162,10 +162,18 @@ Dubletten unterscheiden sich regelmäßig nur in der Groß-/Kleinschreibung.
 | vom Brocke (2015) | `mismatch`, Autorenliste | **LLM hat recht**: 4 von 6 Autoren im Dokument |
 | Winter/Baskerville (2010) | `mismatch`, Volume 52 vs. 2 | **Zitation korrekt** — Dokument nennt WIRTSCHAFTSINFORMATIK Bd. 52, CrossRef die englische Parallelausgabe BISE Bd. 2 (siehe 4.4); **außerdem: Titel enthält `&amp;`** |
 
-Das Gate ist in 3 Fällen besser als das Modell und in 2 schlechter. Die 2 sind
-strukturell reparierbar: das Gate prüft heute nur den **Nachnamen des
-Erstautors**. Über alle Autoren mit Initial geprüft, fängt es Singhal und
-vom Brocke ebenfalls und ist dann strikt besser.
+Das Gate ist in 3 Fällen besser als das Modell und in 1 schlechter. Der eine
+ist strukturell reparierbar: das Gate prüft heute nur den **Nachnamen des
+Erstautors**. Über alle Autoren mit Initial geprüft, fängt es Singhal.
+
+**Korrektur zu vom Brocke:** hier hatte ich das LLM-Urteil zunächst als richtig
+eingestuft. Das ist falsch. Der Classify-Prompt schreibt ausdrücklich vor:
+„Ebenfalls KEINE Abweichung: mit ‚et al.' oder auf wenige Namen gekürzte
+Autorenlisten (APA7-Konvention)". Das Dokument nennt 4 der 6 Autoren — nach den
+eigenen Regeln des Projekts also keine Abweichung. Das Modell hat seine
+Anweisung missachtet; das Gate liegt richtig. Die Autorenprüfung ist deshalb
+bewusst **einseitig**: jeder zitierte Autor muss im Datensatz vorkommen,
+zusätzliche Namen im Datensatz sind unerheblich.
 
 Nebenbefund aus Fall 6: **HTML-Entities werden in den CrossRef-Metadaten nicht
 dekodiert** (`&amp;` statt `&`). Das verfälscht Titelvergleich und Reportanzeige.
@@ -273,6 +281,40 @@ In `graph/nodes.py` bzw. dem neuen Modul:
 - `authors_match` über **alle** Autoren mit Initial statt nur Erstautor-Nachname
 - `html.unescape` auf Titel-, Container- und Publisher-Felder in
   `normalize_crossref` (`services/external_apis.py`)
+
+#### Nachtrag nach Umsetzung (2026-08-03)
+
+Gemessen an den 92 Classify-Calls des Referenzlaufs: **altes Gate 53 (58 %),
+gehärtetes Gate 48 (52 %)**. Die Härtung kostet also 5 LLM-Calls und kauft
+dafür, dass keine Namensabweichung mehr stillschweigend als `verified`
+durchgeht. Alle 5 zurückgestellten Fälle haben eine echte Diskrepanz zwischen
+Dokument und Datensatz:
+
+| Dokument | Datensatz |
+|---|---|
+| `Singhal, W.` | `Singhal, Bharat` |
+| `Mendieta, J.` | `Mendieta, Aaron` |
+| `Abdelaziz, A. M.` | `Abdelaziz, Tawfig M.` |
+| `Henriques, R.H.` | `P. Henriques` |
+| `Geoffrey, E.H.` | `Hinton, Geoffrey E.` |
+
+Der letzte ist der interessanteste: im Literaturverzeichnis steht Hintons
+Vorname als Nachname. Das alte Gate hätte das als `verified` abgestempelt.
+Dass diese Fälle an den LLM gehen, ist die gewünschte Wirkung — sie sind
+Ermessensfragen, keine entschiedenen Sachverhalte.
+
+**Zwei Korrekturen wurden dabei nötig, beide durch die Messung aufgedeckt:**
+
+1. **Mittelinitialen.** `Kahn, G.` für einen Datensatz `Kahn, Michael G` ist
+   übliche Zitierpraxis, keine andere Person. Der Vergleich prüft deshalb gegen
+   **alle** Initialen des Vornamensteils, nicht nur die erste.
+2. **Seitenvergleich.** Der Extraktor legt regelmäßig die Heftnummer mit im
+   `pages`-Feld ab (`2, S. 155-172` = Heft 2, Seiten 155–172), und CrossRef
+   liefert teils nur die Anfangsseite. Ein naiver Stringvergleich erzeugte
+   dadurch **8 Falschmeldungen auf 126 Referenzen**. Verglichen wird jetzt nur,
+   wenn *beide* Seiten einen echten Bereich nennen; alles andere gilt als „keine
+   Seitenangabe". Danach bleiben genau die zwei echten Fälle übrig — Gandomi
+   (Band 33 vs. 35) und Winter (Band 52 vs. 2, siehe 4.4).
 
 ### 4.4 Volume-/Seiten-Policy — entschieden
 
@@ -438,6 +480,17 @@ Regressionsschutz: die bestehende Suite (226 Tests) muss grün bleiben.
 | HTTP-Latenz pro Referenz | ~10,2 s | **~1,5 s** |
 | Aktive Kandidatenquellen | 1,2 von 4 | 3 von 4 |
 | Laufzeit bei 22,5 s/Call | 4629 s | **~2200 s** |
+
+**Stand nach Umsetzung von 4.1–4.5** (jeweils gegen dieselben 126 Referenzen
+nachgemessen, nicht geschätzt):
+
+| Posten | vorher | nachher |
+|---|--:|--:|
+| Extraktion | 1 (Einzelcall) | ~6 (gechunkt) |
+| `_pick_best_candidate` | 113 | **46** |
+| `classify_result` | 92 | **44** |
+| **Summe LLM-Calls** | **206** | **~96** |
+| HTTP-Latenz pro Referenz | ~10,2 s | **~1,9 s** (live gemessen) |
 
 **Verifikation:** `python scripts/eval_matrix.py data/<thesis>.pdf` mit
 identischem Modell und Parser wie im Referenzlauf. Zu vergleichen sind

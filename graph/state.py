@@ -4,12 +4,42 @@ from __future__ import annotations
 import operator
 from typing import Annotated, Literal, Optional, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 RefType = Literal["article", "book", "website", "conference", "unknown"]
 Status = Literal["verified", "mismatch", "not_found", "skipped"]
 WorkflowName = Literal["doi", "url", "title_search", "none"]
+
+# LLMs invent plausible-but-off-enum ref_type values ("journal", "webpage") —
+# and one bad enum on one reference would fail the whole extraction batch and
+# burn an expensive retry. Map the common synonyms, default the rest.
+_REF_TYPE_SYNONYMS = {
+    "journal": "article",
+    "journal-article": "article",
+    "journalarticle": "article",
+    "paper": "article",
+    "preprint": "article",
+    "proceedings": "conference",
+    "inproceedings": "conference",
+    "conference-paper": "conference",
+    "webpage": "website",
+    "web": "website",
+    "online": "website",
+    "monograph": "book",
+    "buch": "book",
+}
+_VALID_REF_TYPES = {"article", "book", "website", "conference", "unknown"}
+
+
+def coerce_ref_type(value: object) -> str:
+    """Normalize an LLM-emitted ref_type to the RefType enum (never raises)."""
+    if not isinstance(value, str):
+        return "unknown"
+    s = value.strip().lower()
+    if s in _VALID_REF_TYPES:
+        return s
+    return _REF_TYPE_SYNONYMS.get(s, "unknown")
 
 
 class Reference(BaseModel):
@@ -19,6 +49,8 @@ class Reference(BaseModel):
     # Coerce them to str instead of failing the whole batch on a type error —
     # otherwise a single int `volume` discards every reference in the response.
     model_config = ConfigDict(coerce_numbers_to_str=True)
+
+    _coerce_ref_type = field_validator("ref_type", mode="before")(coerce_ref_type)
 
     raw_text: str
     authors: list[str] = Field(default_factory=list)

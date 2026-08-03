@@ -231,6 +231,9 @@ async def test_classify_prompt_carries_apa7_name_rule(monkeypatch):
         return schema(status="verified", final_confidence=0.95, reasoning="passt")
 
     monkeypatch.setattr(nodes, "llm_json_call", capture_llm)
+    # The fixture is a clean match, which the deterministic gate would settle
+    # without an LLM call — but this test is about the LLM prompt's content.
+    monkeypatch.setattr(nodes.config, "DETERMINISTIC_VERIFY", False)
 
     ref = Reference(raw_text="...", doi="10.1/x", title="X", year=2020,
                     authors=["Müller, A."])
@@ -274,3 +277,83 @@ async def test_classify_clamps_invalid_status_to_mismatch(monkeypatch):
     }
     out = await classify_result(state)
     assert out["results"][0].status == "mismatch"
+
+
+# ---------------------------------------------------------------------------
+# classify_result: hardened deterministic gate (verify_match)
+# ---------------------------------------------------------------------------
+
+def _classify_state(ref: Reference, meta: dict) -> dict:
+    return {
+        "current_index": 0,
+        "raw_references": [ref],
+        "pending": Pending(
+            workflow="title_search", found_metadata=meta,
+            discrepancies=[], confidence=0.95,
+        ),
+    }
+
+
+async def test_classify_gate_settles_a_clean_match_without_the_llm(monkeypatch):
+    """Real case: Turken 2023, which gemma4:e2b called not_found claiming the
+    authors differed — they are identical."""
+    async def no_llm(*args, **kwargs):
+        raise AssertionError("LLM must not be called for a clean match")
+
+    monkeypatch.setattr(nodes, "llm_json_call", no_llm)
+
+    ref = Reference(
+        raw_text="...", title="Research and Development of Enterprise Data Warehouse",
+        year=2023, authors=["Turken, G.", "Naizabayeva, L."],
+    )
+    out = await classify_result(_classify_state(ref, {
+        "title": "Research and Development of Enterprise Data Warehouse",
+        "year": 2023, "authors": ["Turken, Gulzat", "Naizabayeva, Lyazat"],
+        "doi": "10.1109/sist58284.2023.10223551",
+    }))
+    result = out["results"][0]
+    assert result.status == "verified"
+    assert result.discrepancies == []
+    assert "Deterministisch" in result.reasoning
+
+
+async def test_classify_gate_hands_a_wrong_author_initial_to_the_llm(monkeypatch):
+    """Real case: Singhal 2022 — document 'Singhal, W.', record
+    'Singhal, Bharat'. The old first-author-surname-only gate passed this."""
+    called = []
+
+    async def fake_llm(system, user, schema, max_retries=None):
+        called.append(True)
+        return schema(status="mismatch", final_confidence=0.8, reasoning="Autoren")
+
+    monkeypatch.setattr(nodes, "llm_json_call", fake_llm)
+
+    ref = Reference(raw_text="...", title="ETL, ELT and Reverse ETL: A business case Study",
+                    year=2022, authors=["Singhal, W.", "Aggarwal A."])
+    out = await classify_result(_classify_state(ref, {
+        "title": "ETL, ELT and Reverse ETL: A business case Study",
+        "year": 2022, "authors": ["Singhal, Bharat", "Aggarwal, Alok"],
+    }))
+    assert called, "a wrong initial must not be settled deterministically"
+    assert out["results"][0].status == "mismatch"
+
+
+async def test_classify_gate_verifies_but_notes_a_volume_difference(monkeypatch):
+    """Real case: Gandomi/Haider 2015. The source demonstrably exists, so the
+    verdict stays 'verified'; the band difference is recorded as a note."""
+    async def no_llm(*args, **kwargs):
+        raise AssertionError("LLM must not be called")
+
+    monkeypatch.setattr(nodes, "llm_json_call", no_llm)
+
+    ref = Reference(raw_text="...",
+                    title="Beyond the hype: Big data concepts, methods, and analytics",
+                    year=2015, authors=["Gandomi, A.", "Haider, M"], volume="33")
+    out = await classify_result(_classify_state(ref, {
+        "title": "Beyond the hype: Big data concepts, methods, and analytics",
+        "year": 2015, "authors": ["Gandomi, Amir", "Haider, Murtaza"],
+        "volume": "35", "doi": "10.1016/j.ijinfomgt.2014.10.007",
+    }))
+    result = out["results"][0]
+    assert result.status == "verified"
+    assert result.discrepancies == ["Band: Dokument 33, Nachweis 35"]

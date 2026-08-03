@@ -7,10 +7,15 @@ dependency — so the tests need no mocks.
 from __future__ import annotations
 
 from services.candidate_match import (
+    authors_match,
     dedupe_candidates,
+    detail_discrepancies,
+    initial,
     normalize_title,
     pick_unambiguous,
+    surname,
     title_ratio,
+    verify_match,
 )
 
 
@@ -158,3 +163,251 @@ def test_pick_unambiguous_index_refers_to_the_given_list():
         "Profiling relational data: a survey", cands,
         threshold=0.92, margin=0.05,
     ) == 1
+
+
+# ---------------------------------------------------------------------------
+# surname / initial
+# ---------------------------------------------------------------------------
+
+def test_surname_from_comma_form():
+    assert surname("Müller, Anna") == "Müller"
+
+
+def test_surname_from_given_name_first():
+    assert surname("Anna Müller") == "Müller"
+
+
+def test_surname_keeps_multi_word_names():
+    assert surname("vom Brocke, Jan") == "vom Brocke"
+
+
+def test_surname_when_the_comma_is_missing():
+    """The extractor occasionally drops the comma ('Aggarwal A.'). A trailing
+    initial means the *first* token is the surname, not the last."""
+    assert surname("Aggarwal A.") == "Aggarwal"
+
+
+def test_surname_of_empty():
+    assert surname("") == ""
+    assert surname("   ") == ""
+
+
+def test_initial_from_abbreviated_and_spelled_out_given_name():
+    assert initial("Müller, A.") == "a"
+    assert initial("Müller, Anna") == "a"
+    assert initial("Anna Müller") == "a"
+    assert initial("Aggarwal A.") == "a"
+
+
+def test_initial_absent_when_there_is_no_given_name():
+    assert initial("Müller") == ""
+
+
+# ---------------------------------------------------------------------------
+# authors_match
+# ---------------------------------------------------------------------------
+
+def test_authors_match_identical():
+    ok, notes = authors_match(["Müller, A."], ["Müller, Anna"])
+    assert ok and notes == []
+
+
+def test_authors_match_ignores_order_and_diacritics():
+    ok, _ = authors_match(
+        ["Lutjen, M.", "Staar, B."],
+        ["Staar, Benjamin", "Lütjen, Michael"],
+    )
+    assert ok
+
+
+def test_authors_match_accepts_a_shortened_reference_list():
+    """APA7 permits citing a subset; the classify prompt says so explicitly, so
+    the gate must not treat it as a discrepancy either. (Real case: vom Brocke
+    2015 — the document lists 4 of the record's 6 authors.)"""
+    ok, notes = authors_match(
+        ["Vom Brocke, J.", "Simons, A.", "Niehaves, B.", "Plattfaut, R."],
+        ["vom Brocke, Jan", "Simons, Alexander", "Riemer, Kai",
+         "Niehaves, Björn", "Plattfaut, Ralf", "Cleven, Anne"],
+    )
+    assert ok and notes == []
+
+
+def test_authors_match_rejects_a_wrong_initial():
+    """Real case: Singhal 2022 — the document says 'Singhal, W.', the record
+    says 'Singhal, Bharat'. Same surname, different person."""
+    ok, notes = authors_match(
+        ["Singhal, W.", "Aggarwal A."],
+        ["Singhal, Bharat", "Aggarwal, Alok"],
+    )
+    assert not ok
+    assert any("Singhal" in n for n in notes)
+
+
+def test_authors_match_rejects_an_author_absent_from_the_record():
+    ok, notes = authors_match(["Müller, A.", "Fremd, X."], ["Müller, Anna"])
+    assert not ok
+    assert any("Fremd" in n for n in notes)
+
+
+def test_authors_match_accepts_a_middle_initial():
+    """Citing 'Kahn, G.' for a record reading 'Kahn, Michael G' is ordinary
+    practice, not a different person — the document took the middle initial.
+    (Real case: Homayouni et al., where the strict first-initial rule flagged
+    a correct citation.)"""
+    ok, _ = authors_match(["Kahn, G."], ["Kahn, Michael G"])
+    assert ok
+
+
+def test_authors_match_still_rejects_an_initial_that_matches_nothing():
+    ok, notes = authors_match(["Kahn, X."], ["Kahn, Michael G"])
+    assert not ok and any("Kahn" in n for n in notes)
+
+
+def test_authors_match_without_an_initial_falls_back_to_the_surname():
+    ok, _ = authors_match(["Müller"], ["Müller, Anna"])
+    assert ok
+
+
+def test_authors_match_needs_both_sides():
+    assert authors_match([], ["Müller, Anna"])[0] is False
+    assert authors_match(["Müller, A."], [])[0] is False
+
+
+# ---------------------------------------------------------------------------
+# detail_discrepancies (volume / issue / pages)
+# ---------------------------------------------------------------------------
+
+def test_detail_discrepancies_reports_a_differing_volume():
+    notes = detail_discrepancies("33", None, {"volume": "35"})
+    assert notes == ["Band: Dokument 33, Nachweis 35"]
+
+
+def test_detail_discrepancies_reports_differing_pages():
+    notes = detail_discrepancies(None, "137-145", {"page": "137-144"})
+    assert notes == ["Seiten: Dokument 137-145, Nachweis 137-144"]
+
+
+def test_detail_discrepancies_ignores_page_prefix_and_dash_style():
+    """German bibliographies write 'S.557-581'; CrossRef writes '557-581'.
+    En-dashes are equally common. Neither is a discrepancy."""
+    assert detail_discrepancies(None, "S.557-581", {"page": "557-581"}) == []
+    assert detail_discrepancies(None, "557–581", {"page": "557-581"}) == []
+
+
+def test_detail_discrepancies_ignores_an_issue_number_glued_to_the_pages():
+    """The extractor routinely leaves the issue number in the pages field:
+    '2, S. 155-172' is issue 2, pages 155-172. Comparing the raw strings
+    produced a false note on 8 of 126 references."""
+    assert detail_discrepancies(None, "2, S. 155-172", {"page": "155-172"}) == []
+    assert detail_discrepancies(None, "2, S.137-144", {"page": "137-144"}) == []
+
+
+def test_detail_discrepancies_needs_a_range_on_both_sides():
+    """A bare number is ambiguous — an issue number the extractor misfiled, or
+    a record that only carries the first page. Neither is worth a note."""
+    assert detail_discrepancies(None, "2", {"page": "281-303"}) == []
+    assert detail_discrepancies(None, "4, S.488-505", {"page": "488"}) == []
+
+
+def test_detail_discrepancies_silent_when_a_side_is_missing():
+    assert detail_discrepancies(None, None, {"volume": "35", "page": "1-2"}) == []
+    assert detail_discrepancies("33", "1-2", {}) == []
+
+
+def test_detail_discrepancies_silent_when_equal():
+    assert detail_discrepancies("24", "557-581", {"volume": "24", "page": "557-581"}) == []
+
+
+# ---------------------------------------------------------------------------
+# verify_match — the composed gate, exercised on the real flip cases
+# ---------------------------------------------------------------------------
+
+def _ref(**kw) -> dict:
+    base = {"title": None, "year": None, "authors": [], "volume": None, "pages": None}
+    base.update(kw)
+    return base
+
+
+def test_verify_match_accepts_an_exact_record():
+    """Real case: Turken 2023 — gemma4:e2b called this not_found claiming the
+    authors differed; they are identical."""
+    verdict = verify_match(
+        _ref(title="Research and Development of Enterprise Data Warehouse Based on SAP BW Modeling",
+             year=2023,
+             authors=["Turken, G.", "Naizabayeva, L.", "Satymbekov, M.", "Abdiakhmetova, Z."]),
+        {"title": "Research and Development of Enterprise Data Warehouse Based on SAP BW Modeling",
+         "year": 2023,
+         "authors": ["Turken, Gulzat", "Naizabayeva, Lyazat",
+                     "Satymbekov, Maxatbek", "Abdiakhmetova, Zukhra"]},
+        threshold=0.92,
+    )
+    assert verdict is not None
+    assert verdict.notes == []
+
+
+def test_verify_match_keeps_a_volume_difference_as_a_note():
+    """Real case: Gandomi/Haider 2015 — everything matches but the volume.
+    The source demonstrably exists, so this stays a verified hit with a note
+    rather than becoming a mismatch."""
+    verdict = verify_match(
+        _ref(title="Beyond the hype: Big data concepts, methods, and analytics",
+             year=2015, authors=["Gandomi, A.", "Haider, M"], volume="33"),
+        {"title": "Beyond the hype: Big data concepts, methods, and analytics",
+         "year": 2015, "authors": ["Gandomi, Amir", "Haider, Murtaza"],
+         "volume": "35"},
+        threshold=0.92,
+    )
+    assert verdict is not None
+    assert verdict.notes == ["Band: Dokument 33, Nachweis 35"]
+
+
+def test_verify_match_abstains_on_a_wrong_author_initial():
+    """Real case: Singhal 2022. The gate must hand this to the LLM instead of
+    declaring it verified."""
+    verdict = verify_match(
+        _ref(title="ETL, ELT and Reverse ETL: A business case Study",
+             year=2022, authors=["Singhal, W.", "Aggarwal A."]),
+        {"title": "ETL, ELT and Reverse ETL: A business case Study",
+         "year": 2022, "authors": ["Singhal, Bharat", "Aggarwal, Alok"]},
+        threshold=0.92,
+    )
+    assert verdict is None
+
+
+def test_verify_match_abstains_when_the_year_differs():
+    verdict = verify_match(
+        _ref(title="Profiling relational data: a survey", year=2016,
+             authors=["Abedjan, Z."]),
+        {"title": "Profiling relational data: a survey", "year": 2015,
+         "authors": ["Abedjan, Ziawasch"]},
+        threshold=0.92,
+    )
+    assert verdict is None
+
+
+def test_verify_match_abstains_when_the_title_differs():
+    verdict = verify_match(
+        _ref(title="Outlier Analysis", year=2017, authors=["Aggarwal, C."]),
+        {"title": "Profiling relational data: a survey", "year": 2017,
+         "authors": ["Aggarwal, Charu"]},
+        threshold=0.92,
+    )
+    assert verdict is None
+
+
+def test_verify_match_abstains_without_comparable_data():
+    assert verify_match(_ref(), {}, threshold=0.92) is None
+    assert verify_match(
+        _ref(title="X", year=2020, authors=["A, B"]), {"title": "X"}, threshold=0.92
+    ) is None
+
+
+def test_verify_match_reasoning_is_german_and_names_the_evidence():
+    verdict = verify_match(
+        _ref(title="Outlier Analysis", year=2017, authors=["Aggarwal, C."]),
+        {"title": "Outlier Analysis", "year": 2017, "authors": ["Aggarwal, Charu"]},
+        threshold=0.92,
+    )
+    assert verdict is not None
+    assert "Deterministisch" in verdict.reasoning
+    assert "2017" in verdict.reasoning
