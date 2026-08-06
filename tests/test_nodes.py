@@ -175,13 +175,15 @@ async def test_classify_with_metadata_calls_llm_and_uses_result(monkeypatch):
 
     monkeypatch.setattr(nodes, "llm_json_call", fake_llm)
 
-    ref = Reference(raw_text="...", doi="10.1/x", title="X", year=2020)
+    # Titelsuche: dort greift keine Lockerung, der Nachweis muss sich erst als
+    # die zitierte Quelle ausweisen — und ein anderer Titel tut das nicht.
+    ref = Reference(raw_text="...", title="X", year=2020)
     state = {
         "current_index": 0,
         "raw_references": [ref],
         "pending": Pending(
-            workflow="doi",
-            found_metadata={"title": "X", "year": 2020},
+            workflow="title_search",
+            found_metadata={"title": "Ein anderer Titel", "year": 2020},
             discrepancies=[],
             confidence=1.0,
         ),
@@ -191,7 +193,7 @@ async def test_classify_with_metadata_calls_llm_and_uses_result(monkeypatch):
     assert result.status == "verified"
     assert result.confidence == 0.95
     assert result.reasoning == "passt"
-    assert result.workflow_used == "doi"
+    assert result.workflow_used == "title_search"
     assert out["current_index"] == 1
 
 

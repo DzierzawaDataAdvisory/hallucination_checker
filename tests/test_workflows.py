@@ -558,3 +558,69 @@ async def test_deterministic_pick_is_counted_for_the_report(monkeypatch):
     phases = run.snapshot()["phases"]
     assert phases["gate:pick"]["count"] == 1
     assert "http:candidates" in phases
+
+
+# ---------------------------------------------------------------------------
+# Reparatur beschädigter Identifier (PDF-Silbentrennung)
+# ---------------------------------------------------------------------------
+
+async def test_doi_workflow_repairs_a_broken_doi(monkeypatch):
+    """"10.1007/s12525021-00475-2" ist der Umbruchschaden von
+    "…/s12525-021-00475-2" — CrossRef antwortet erst auf die Reparatur."""
+    tried: list[str] = []
+
+    async def fake_crossref(doi):
+        tried.append(doi)
+        if doi != "10.1007/s12525-021-00475-2":
+            return None
+        return {"DOI": doi, "title": ["Ein Titel"], "issued": {"date-parts": [[2021]]}}
+
+    monkeypatch.setattr(workflows, "fetch_crossref_metadata", fake_crossref)
+    ref = Reference(raw_text="...", doi="10.1007/s12525021-00475-2",
+                    title="Ein Titel", year=2021)
+    out = await workflows.doi_workflow(
+        {"raw_references": [ref], "current_index": 0}
+    )
+    pending = out["pending"]
+    assert pending.found_metadata["title"] == "Ein Titel"
+    assert tried[0] == "10.1007/s12525021-00475-2"  # Original zuerst
+    assert any("DOI repariert" in step for step in pending.trace)
+
+
+async def test_doi_repair_can_be_switched_off(monkeypatch):
+    calls: list[str] = []
+
+    async def fake_crossref(doi):
+        calls.append(doi)
+        return None
+
+    monkeypatch.setattr(workflows, "fetch_crossref_metadata", fake_crossref)
+    monkeypatch.setattr(workflows.config, "REPAIR_IDENTIFIERS", False)
+    ref = Reference(raw_text="...", doi="10.1007/s12525021-00475-2")
+    out = await workflows.doi_workflow(
+        {"raw_references": [ref], "current_index": 0}
+    )
+    assert calls == ["10.1007/s12525021-00475-2"]  # keine Varianten probiert
+    assert out["pending"].found_metadata is None
+
+
+async def test_url_workflow_repairs_a_broken_host(monkeypatch):
+    async def fake_url(url):
+        if "uni-leipzig" not in url:
+            raise workflows.URLFetchError("getaddrinfo failed")
+        return {"title": "Ein Titel", "year": 2000, "authors": ["Rahm, E."]}
+
+    async def fake_resolves(host):
+        return "uni-leipzig" in host
+
+    monkeypatch.setattr(workflows, "fetch_url_metadata", fake_url)
+    monkeypatch.setattr(workflows, "host_resolves", fake_resolves)
+    ref = Reference(raw_text="...", url="http://dbs.unileipzig.de/file/x.pdf",
+                    title="Ein Titel", year=2000)
+    out = await workflows.url_workflow(
+        {"raw_references": [ref], "current_index": 0}
+    )
+    pending = out["pending"]
+    assert pending.found_metadata["title"] == "Ein Titel"
+    assert any("Adresse repariert" in step for step in pending.trace)
+    assert "errors" not in out

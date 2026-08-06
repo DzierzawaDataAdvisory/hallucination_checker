@@ -9,6 +9,15 @@ uploads/
 
 # Personal thesis PDFs used as local test input — never commit
 data/*.pdf
+data/*.docx
+
+# Artefakte der Einlese-Kette (scripts/intake_document.py, parse_litref.py,
+# lookup_litref.py, run_pipeline.py) — Volltext, Literaturverzeichnis, Nachweise
+# und Bericht fremder Arbeiten. Entstehen bei jedem Lauf neu.
+# Die Gutachten-Vorlage (data/*.dotx) ist bewusst eingecheckt.
+data/**/*.md
+data/**/*.json
+data/**/*.log
 
 # eval_matrix.py output (per-combination dumps + SUMMARY.md)
 eval_out/

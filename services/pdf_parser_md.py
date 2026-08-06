@@ -146,6 +146,14 @@ def _extract_lines(path: str) -> list[str]:
     return lines
 
 
+def strip_inline_html(text: str) -> str:
+    """Die von pymupdf4llm eingestreuten Inline-Tags (<u>, <mark>, <sup>, <br>)
+    entfernen und den Text stehen lassen. Öffentlich, weil der Einlese-Pfad
+    (services.document_intake) dasselbe Markdown ausgibt und dieselbe
+    Whitelist braucht — ein generisches <[^>]+> würde "a < b" zerstören."""
+    return _MD_HTML_TAG.sub("", text)
+
+
 def _flatten_md_line(line: str) -> str | None:
     """Turn one Markdown line into a plain-text line, or None to drop it.
 

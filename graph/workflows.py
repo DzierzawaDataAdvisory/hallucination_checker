@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 from typing import Optional
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
@@ -17,6 +18,7 @@ from services.external_apis import (
     normalize_crossref,
     normalize_doi,
 )
+from services.lookup import doi_repair_variants, host_repair_variants, host_resolves
 from services.timing import count as count_event, timed
 from services.title_search import gather_title_candidates
 from services.url_fetcher import URLFetchError, fetch_url_metadata
@@ -65,6 +67,21 @@ async def doi_workflow(state: GraphState) -> dict:
             ),
             "errors": [f"DOI-Workflow für {doi}: {e}"],
         }
+
+    if message is None and config.REPAIR_IDENTIFIERS:
+        # Die PDF-Silbentrennung verschluckt den Bindestrich im DOI
+        # ("…/s12525021-00475-2"). Jede Variante ist ein eigener Abruf,
+        # deshalb nur bei einem 404 und gedeckelt.
+        for variant in doi_repair_variants(doi):
+            try:
+                message = await fetch_crossref_metadata(variant)
+            except ExternalAPIError:
+                break
+            if message is not None:
+                trace.append(f"DOI repariert: {doi} → {variant}")
+                log.info("ref %d: DOI repaired %s → %s", idx, doi, variant)
+                doi = variant
+                break
 
     if message is None:
         trace.append("CrossRef: DOI nicht auffindbar (HTTP 404)")
@@ -129,18 +146,23 @@ async def url_workflow(state: GraphState) -> dict:
     try:
         metadata = await fetch_url_metadata(url)
     except URLFetchError as e:
-        trace.append(f"URL-Abruf fehlgeschlagen: {e}")
-        log.warning("ref %d: URL transport error — %s", idx, e)
-        return {
-            "pending": Pending(
-                workflow="url",
-                found_metadata=None,
-                discrepancies=[f"URL nicht erreichbar: {e}"],
-                confidence=0.0,
-                trace=trace,
-            ),
-            "errors": [f"URL-Workflow für {url}: {e}"],
-        }
+        # Derselbe Schaden wie beim DOI, nur in der Adresse: aus
+        # "dbs.uni-leipzig.de" wurde beim Umbruch "dbs.unileipzig.de".
+        # Probiert werden nur Varianten, deren Hostname überhaupt auflöst.
+        metadata, url = await _retry_with_repaired_host(url, trace, idx)
+        if metadata is None:
+            trace.append(f"URL-Abruf fehlgeschlagen: {e}")
+            log.warning("ref %d: URL transport error — %s", idx, e)
+            return {
+                "pending": Pending(
+                    workflow="url",
+                    found_metadata=None,
+                    discrepancies=[f"URL nicht erreichbar: {e}"],
+                    confidence=0.0,
+                    trace=trace,
+                ),
+                "errors": [f"URL-Workflow für {url}: {e}"],
+            }
 
     if metadata is None:
         trace.append("URL liefert kein abrufbares Dokument (4xx)")
@@ -177,6 +199,27 @@ async def url_workflow(state: GraphState) -> dict:
             trace=trace,
         )
     }
+
+
+async def _retry_with_repaired_host(
+    url: str, trace: list[str], idx: int
+) -> tuple[Optional[dict], str]:
+    """Den Abruf mit reparierten Hostnamen wiederholen. (Metadaten, Adresse)."""
+    if not config.REPAIR_IDENTIFIERS:
+        return None, url
+    for variant in host_repair_variants(url):
+        host = urlsplit(variant).hostname or ""
+        if not await host_resolves(host):
+            continue
+        try:
+            metadata = await fetch_url_metadata(variant)
+        except URLFetchError:
+            continue
+        if metadata:
+            trace.append(f"Adresse repariert: {url} → {variant}")
+            log.info("ref %d: host repaired %s → %s", idx, url, variant)
+            return metadata, variant
+    return None, url
 
 
 def _deterministic_url_checks(ref: Reference, found: dict) -> list[str]:

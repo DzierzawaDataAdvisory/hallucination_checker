@@ -16,7 +16,7 @@ from services.candidate_match import verify_match
 # deterministic classify gate (skip the LLM on clean matches)
 # ---------------------------------------------------------------------------
 
-def _clean_pending(**overrides):
+def _clean_pending(workflow="doi", **overrides):
     meta = {
         "title": "Profiling relational data: a survey",
         "year": 2016,
@@ -24,7 +24,7 @@ def _clean_pending(**overrides):
         "doi": "10.1/x",
     }
     meta.update(overrides)
-    return Pending(workflow="doi", found_metadata=meta,
+    return Pending(workflow=workflow, found_metadata=meta,
                    discrepancies=[], confidence=1.0)
 
 
@@ -65,16 +65,38 @@ async def test_classify_gate_disabled_uses_llm(monkeypatch):
     assert out["results"][0].reasoning == "ok"  # came from the LLM
 
 
-async def test_classify_year_mismatch_falls_through_to_llm(monkeypatch):
+async def test_classify_year_mismatch_on_the_doi_route_is_only_a_note(monkeypatch):
+    """Über den DOI ist die Quelle identifiziert, bevor verglichen wird — ein
+    abweichendes Jahr ist dann ein Zitierfehler, keine erfundene Quelle."""
+    async def must_not_call(*a, **k):
+        raise AssertionError("LLM was called despite an identified source")
+
+    monkeypatch.setattr(nodes, "llm_json_call", must_not_call)
+    state = {"current_index": 0, "raw_references": [_clean_ref()],
+             "pending": _clean_pending(year=2017)}
+    result = (await classify_result(state))["results"][0]
+    assert result.status == "verified"
+    assert any("Jahr" in d for d in result.discrepancies)
+
+
+async def test_classify_year_mismatch_falls_through_to_llm_on_title_search(monkeypatch):
+    """Ein Suchtreffer muss dagegen erst beweisen, dass er die zitierte Quelle
+    ist — dort bleibt jede Abweichung ein Fall für das Modell."""
+    called = {}
+
     async def fake_llm(system, user, schema, max_retries=None, label="unlabelled"):
+        called["yes"] = True
         return schema(status="mismatch", final_confidence=0.6,
                       reasoning="Jahr weicht ab")
 
     monkeypatch.setattr(nodes, "llm_json_call", fake_llm)
     state = {"current_index": 0, "raw_references": [_clean_ref()],
-             "pending": _clean_pending(year=2017)}
+             "pending": _clean_pending(workflow="title_search", year=2017)}
     out = await classify_result(state)
-    assert out["results"][0].status == "mismatch"
+    # Das Modell hat entschieden (0.6 Konfidenz liegt unter der Fuzzy-Schwelle,
+    # deshalb stuft die Titelsuche zusätzlich auf not_found herab).
+    assert called.get("yes")
+    assert out["results"][0].status == "not_found"
 
 
 async def test_classify_title_divergence_falls_through_to_llm(monkeypatch):
@@ -93,7 +115,9 @@ async def test_classify_title_divergence_falls_through_to_llm(monkeypatch):
 
 
 async def test_classify_workflow_discrepancies_fall_through_to_llm(monkeypatch):
-    """Pre-detected discrepancies mean the case is not clean — LLM decides."""
+    """Pre-detected discrepancies mean the case is not clean — LLM decides.
+    Gilt für die Titelsuche; über einen Identifier gefundene Nachweise
+    behandelt die Lockerung weiter oben."""
     called = {}
 
     async def fake_llm(system, user, schema, max_retries=None, label="unlabelled"):
@@ -101,7 +125,7 @@ async def test_classify_workflow_discrepancies_fall_through_to_llm(monkeypatch):
         return schema(status="mismatch", final_confidence=0.5, reasoning="...")
 
     monkeypatch.setattr(nodes, "llm_json_call", fake_llm)
-    pending = _clean_pending().model_copy(
+    pending = _clean_pending(workflow="title_search").model_copy(
         update={"discrepancies": ["Jahr unterschiedlich: 2016 vs. 2017"]}
     )
     state = {"current_index": 0, "raw_references": [_clean_ref()],
@@ -110,7 +134,21 @@ async def test_classify_workflow_discrepancies_fall_through_to_llm(monkeypatch):
     assert called.get("yes")
 
 
-async def test_classify_missing_authors_falls_through_to_llm(monkeypatch):
+async def test_classify_missing_authors_on_the_doi_route_is_only_a_note(monkeypatch):
+    """CrossRef führt bei Konferenzbeiträgen oft nur den Erstautor oder keinen.
+    Die Quelle ist über den DOI trotzdem belegt."""
+    async def must_not_call(*a, **k):
+        raise AssertionError("LLM was called despite an identified source")
+
+    monkeypatch.setattr(nodes, "llm_json_call", must_not_call)
+    state = {"current_index": 0, "raw_references": [_clean_ref()],
+             "pending": _clean_pending(authors=[])}
+    result = (await classify_result(state))["results"][0]
+    assert result.status == "verified"
+    assert any("Autoren" in d for d in result.discrepancies)
+
+
+async def test_classify_missing_authors_falls_through_to_llm_on_title_search(monkeypatch):
     called = {}
 
     async def fake_llm(system, user, schema, max_retries=None, label="unlabelled"):
@@ -119,7 +157,7 @@ async def test_classify_missing_authors_falls_through_to_llm(monkeypatch):
 
     monkeypatch.setattr(nodes, "llm_json_call", fake_llm)
     state = {"current_index": 0, "raw_references": [_clean_ref()],
-             "pending": _clean_pending(authors=[])}
+             "pending": _clean_pending(workflow="title_search", authors=[])}
     await classify_result(state)
     assert called.get("yes")
 
@@ -171,6 +209,7 @@ def _fake_chunk_llm(seen_prompts=None):
 
 async def test_extract_chunked_maps_raw_text_from_source(monkeypatch):
     prompts = []
+    monkeypatch.setattr(nodes.config, "DETERMINISTIC_EXTRACT", False)
     monkeypatch.setattr(nodes, "llm_json_call", _fake_chunk_llm(prompts))
     monkeypatch.setattr(nodes.config, "EXTRACT_CHUNK_CHARS", 100)  # → several chunks
 
@@ -189,6 +228,7 @@ async def test_extract_chunked_maps_raw_text_from_source(monkeypatch):
 
 
 async def test_extract_chunk_failure_is_isolated(monkeypatch):
+    monkeypatch.setattr(nodes.config, "DETERMINISTIC_EXTRACT", False)
     async def flaky(system, user, schema, max_retries=None, label="unlabelled"):
         nums = [int(n) for n in re.findall(r"^\[(\d+)\]", user, re.M)]
         if 0 in nums:  # first chunk fails
@@ -205,6 +245,7 @@ async def test_extract_chunk_failure_is_isolated(monkeypatch):
 
 
 async def test_extract_multiple_refs_per_entry_share_raw_text(monkeypatch):
+    monkeypatch.setattr(nodes.config, "DETERMINISTIC_EXTRACT", False)
     async def fake(system, user, schema, max_retries=None, label="unlabelled"):
         return schema.validate_python(
             [{"entry": 0, "title": "A"}, {"entry": 0, "title": "B"},
@@ -235,3 +276,87 @@ async def test_extract_falls_back_to_single_call_when_unsegmentable(monkeypatch)
     assert len(prompts) == 1
     assert "TEXT:" in prompts[0]           # legacy whole-text prompt
     assert out["raw_references"][0].raw_text == "Prosa-Quelle"
+
+
+# ---------------------------------------------------------------------------
+# deterministic extraction (the parser does the work, the LLM only the rest)
+# ---------------------------------------------------------------------------
+
+APA_TEXT = "\n".join([
+    "Abel, A. (2019). Erster Titel. Journal Of Tests, 9(2), 1–9. "
+    "https://doi.org/10.1234/a",
+    "Berg, B. (2020). Zweiter Titel. Journal Of Tests, 10(1), 11–19. "
+    "https://doi.org/10.1234/b",
+    "Conrad, C. (2021). Dritter Titel. MIT Press.",
+    "Dietrich, D. (2022). Vierter Titel. Journal Of Tests, 12(4), 21–29. "
+    "https://doi.org/10.1234/d",
+])
+
+
+async def test_extract_deterministic_needs_no_llm(monkeypatch):
+    async def must_not_call(*a, **k):
+        raise AssertionError("LLM was called despite a clean bibliography")
+
+    monkeypatch.setattr(nodes, "llm_json_call", must_not_call)
+    out = await nodes.extract_references({"literature_text": APA_TEXT})
+    refs = out["raw_references"]
+    assert len(refs) == 4
+    assert [r.title for r in refs] == [
+        "Erster Titel", "Zweiter Titel", "Dritter Titel", "Vierter Titel",
+    ]
+    assert refs[0].doi == "10.1234/a"
+    assert refs[2].ref_type == "book"
+    assert "errors" not in out
+
+
+async def test_extract_sends_only_the_open_entries_to_the_llm(monkeypatch):
+    """Ein Sammelwerksbeitrag ist deterministisch nicht zu entscheiden — er
+    geht ans Modell, alle anderen nicht, und er bleibt an seiner Stelle."""
+    seen = []
+
+    async def fake(system, user, schema, max_retries=None, label="unlabelled"):
+        seen.append(user)
+        nums = [int(n) for n in re.findall(r"^\[(\d+)\]", user, re.M)]
+        return schema.validate_python(
+            [{"entry": n, "title": "Aus dem Sammelwerk", "year": 2021} for n in nums]
+        )
+
+    monkeypatch.setattr(nodes, "llm_json_call", fake)
+    text = APA_TEXT + (
+        "\nEbert, E. (2021). Beitrag im Sammelwerk. In Lecture notes in "
+        "computer science (S. 67–77). https://doi.org/10.1007/x"
+    )
+    out = await nodes.extract_references({"literature_text": text})
+    refs = out["raw_references"]
+    assert len(refs) == 5
+    assert len(seen) == 1                      # genau ein Chunk, ein Aufruf
+    # …mit genau einem Eintrag darin: die vier sauberen tauchen im Prompt
+    # nicht auf, nur der Sammelwerksbeitrag.
+    assert re.findall(r"^\[(\d+)\]", seen[0], re.M) == ["0"]
+    assert "Sammelwerk" in seen[0] and "Erster Titel" not in seen[0]
+    assert refs[4].title == "Aus dem Sammelwerk"   # an seiner Position
+    assert refs[0].title == "Erster Titel"
+
+
+async def test_extract_falls_back_when_the_parser_finds_too_little(monkeypatch):
+    """Unter MIN_ENTRIES trägt die Mustererkennung nicht — dann übernimmt der
+    LLM-Extraktor wieder alles."""
+    prompts = []
+
+    async def fake(system, user, schema, max_retries=None, label="unlabelled"):
+        prompts.append(user)
+        return schema.validate_python([{"raw_text": "X", "title": "Y"}])
+
+    monkeypatch.setattr(nodes, "llm_json_call", fake)
+    out = await nodes.extract_references(
+        {"literature_text": "Abel, A. (2019). Nur ein Eintrag. MIT Press."}
+    )
+    assert prompts and out["raw_references"][0].title == "Y"
+
+
+async def test_extract_deterministic_can_be_switched_off(monkeypatch):
+    monkeypatch.setattr(nodes.config, "DETERMINISTIC_EXTRACT", False)
+    monkeypatch.setattr(nodes, "llm_json_call", _fake_chunk_llm())
+    out = await nodes.extract_references({"literature_text": SEGMENTABLE_TEXT})
+    # Titel kommen jetzt vom (gefälschten) Modell, nicht vom Parser.
+    assert out["raw_references"][0].title == "Titel 0"

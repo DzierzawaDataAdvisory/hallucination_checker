@@ -238,9 +238,11 @@ async def test_full_graph_happy_path_with_mixed_routing(
     assert results[0].status == "verified"
     assert results[0].found_metadata["title"] == "DOI Paper"
 
-    # Ref 1 — URL, mismatch (year discrepancy + LLM-mismatch)
+    # Ref 1 — URL: die zitierte Adresse trägt denselben Titel, also ist die
+    # Quelle belegt; das abweichende Jahr wird als Hinweis vermerkt, nicht als
+    # Ablehnung (dieselbe Regel wie beim DOI, siehe verify_identified_match).
     assert results[1].workflow_used == "url"
-    assert results[1].status == "mismatch"
+    assert results[1].status == "verified"
     assert any("Jahr" in d for d in results[1].discrepancies)
 
     # Ref 2 — title_search, LLM rejected → not_found, no LLM-classify call
@@ -250,7 +252,7 @@ async def test_full_graph_happy_path_with_mixed_routing(
 
     summary = final_state["summary"]
     assert summary == {
-        "total": 3, "verified": 1, "mismatch": 1, "not_found": 1, "skipped": 0,
+        "total": 3, "verified": 2, "mismatch": 0, "not_found": 1, "skipped": 0,
     }
     # Results fan in out of order but the reducer restores document order.
     assert [r.source_index for r in results] == [0, 1, 2]

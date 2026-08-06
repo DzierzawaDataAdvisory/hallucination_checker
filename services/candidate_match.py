@@ -289,6 +289,54 @@ def verify_match(ref: dict, meta: dict, *, threshold: float) -> Optional[MatchVe
     )
 
 
+def verify_identified_match(
+    ref: dict, meta: dict, *, threshold: float, source: str = "den DOI"
+) -> Optional[MatchVerdict]:
+    """Verdikt für einen Nachweis, dessen **Identität schon feststeht** — der
+    Datensatz wurde über den DOI oder die zitierte Adresse geholt, nicht über
+    eine Suche. `source` benennt den Weg in der Begründung.
+
+    Damit verschiebt sich die Frage: Bei `verify_match` lautet sie "ist dieser
+    Suchtreffer überhaupt die zitierte Quelle?", weshalb dort jeder zitierte
+    Autor belegt sein muss. Hier ist sie beantwortet, bevor der Abgleich
+    beginnt — ein DOI zeigt auf genau ein Werk, und eine im Dokument genannte
+    Adresse ist die Fundstelle, die die Arbeit selbst behauptet. Übrig bleibt
+    die Frage, ob die Angaben im Dokument dazu passen. Abweichende Jahre und fehlende Autoren
+    sind dann Zitierfehler *oder* Lücken im Nachweis (CrossRef führt gerade bei
+    Konferenzbeiträgen regelmässig nur den ersten Autor, manchmal gar keinen)
+    und werden als Hinweise vermerkt, statt das Verdikt zu kippen.
+
+    Der Titel bleibt hart: weicht er ab, zeigt der DOI auf etwas anderes als
+    das, was zitiert wurde — genau der Fall, den ein Modell ansehen soll.
+    """
+    ratio = title_ratio(str(ref.get("title") or ""), str(meta.get("title") or ""))
+    if ratio < threshold:
+        return None
+
+    notes = detail_discrepancies(ref.get("volume"), ref.get("pages"), meta)
+
+    ref_year, meta_year = ref.get("year"), meta.get("year")
+    if ref_year and meta_year and str(ref_year) != str(meta_year):
+        notes.append(f"Jahr: Dokument {ref_year}, Nachweis {meta_year}")
+
+    ref_authors = [str(a) for a in (ref.get("authors") or []) if a]
+    meta_authors = [str(a) for a in (meta.get("authors") or []) if a]
+    if ref_authors and meta_authors:
+        ok, problems = authors_match(ref_authors, meta_authors)
+        if not ok:
+            notes.append(f"Autoren: {len(problems)} Angabe(n) nicht im Nachweis belegt")
+    elif ref_authors and not meta_authors:
+        notes.append("Autoren: der Nachweis führt keine Autoren")
+
+    return MatchVerdict(
+        reasoning=(
+            f"Deterministisch verifiziert über {source}: Titel stimmt überein "
+            f"(Ähnlichkeit {ratio:.2f})."
+        ),
+        notes=notes,
+    )
+
+
 def pick_unambiguous(
     ref_title: str,
     candidates: list[dict],

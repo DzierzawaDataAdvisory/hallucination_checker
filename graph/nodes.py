@@ -20,10 +20,13 @@ from graph.state import (
     coerce_ref_type,
 )
 from graph.workflows import doi_workflow, title_search_workflow, url_workflow
-from services.candidate_match import verify_match
+from services.candidate_match import verify_identified_match, verify_match
+from services.document_intake import DocumentReadError, read_document
 from services.document_parser import extract_bibliography
-from services.ref_splitter import chunk_entries, split_entries
+from services.entry_parser import ParsedEntry, normalize_bibliography, parse_bibliography
+from services.ref_splitter import MIN_ENTRIES, chunk_entries, split_entries
 from services.timing import count as count_event, snapshot as timing_snapshot
+from services.toc_locator import TocLookupError, extract_bibliography_markdown
 
 
 log = logging.getLogger("referenzpruefer.nodes")
@@ -33,12 +36,42 @@ log = logging.getLogger("referenzpruefer.nodes")
 # parse_docx
 # ---------------------------------------------------------------------------
 
+def _bibliography_text(path: str) -> str:
+    """Den Literaturverzeichnis-Text holen — bevorzugt über das
+    Inhaltsverzeichnis.
+
+    Der Weg über das Inhaltsverzeichnis (Eintrag finden → Seitenbereich →
+    nur diese Seiten rendern) schneidet das Verzeichnis exakt zu und glättet
+    es anschliessend zu einem Eintrag pro Zeile. Der alte Weg sucht die
+    Überschrift im Fliesstext und liest bis zum Dokumentende; er bleibt als
+    Rückfallebene, denn nicht jede Arbeit hat ein auswertbares
+    Inhaltsverzeichnis (und eine .docx trägt ihre Seitenzahlen gar nicht im
+    Text).
+    """
+    if config.BIBLIOGRAPHY_VIA_TOC and path.lower().endswith(".pdf"):
+        try:
+            document = read_document(path)
+            extract = extract_bibliography_markdown(path, document)
+            text = normalize_bibliography(extract.markdown)
+            log.info(
+                "parse_docx: bibliography via TOC — %r, pages %s–%s (PDF %d–%d)",
+                extract.page_range.entry.title,
+                extract.page_range.start_label,
+                extract.page_range.end_label or "Ende",
+                extract.pdf_start + 1, extract.pdf_end + 1,
+            )
+            return text
+        except (DocumentReadError, TocLookupError) as e:
+            log.info("parse_docx: TOC route unusable (%s) — falling back", e)
+    return extract_bibliography(path)
+
+
 async def parse_docx(state: GraphState) -> dict:
     # docx/pdf parsing is synchronous I/O; offload so it doesn't block the
     # event loop on large theses. `docx_path` may point at a .docx or .pdf;
     # the dispatcher picks the parser by extension (name kept for historical
     # reasons / state-schema stability).
-    text = await asyncio.to_thread(extract_bibliography, state["docx_path"])
+    text = await asyncio.to_thread(_bibliography_text, state["docx_path"])
     log.info(
         "parse_docx: %d chars extracted from %s",
         len(text), state["docx_path"],
@@ -150,7 +183,99 @@ async def _extract_chunk(
     return refs, None
 
 
+def reference_from_parsed(entry: ParsedEntry | dict) -> Reference:
+    """Einen deterministisch geparsten Eintrag in das Graph-Modell überführen.
+
+    Öffentlich, weil auch scripts/run_pipeline.py denselben Übergang braucht —
+    zwei Kopien dieser Feldzuordnung würden beim ersten Feldwechsel auseinander
+    laufen.
+    """
+    data = entry if isinstance(entry, dict) else entry.to_dict()
+    return Reference(
+        raw_text=data["raw_text"],
+        authors=data.get("authors") or [],
+        title=data.get("title"),
+        year=data.get("year"),
+        doi=data.get("doi"),
+        url=data.get("url"),
+        journal=data.get("journal"),
+        volume=data.get("volume"),
+        pages=data.get("pages"),
+        publisher=data.get("publisher"),
+        ref_type=data.get("ref_type") or "unknown",
+    )
+
+
+async def _extract_deterministic(text: str) -> Optional[tuple[list[Reference], list[str]]]:
+    """Das Verzeichnis mit Mustern zerlegen; None, wenn das nicht trägt.
+
+    Was die Muster sicher zerlegen, kostet kein Modell. Für die Einträge mit
+    `needs_llm` (typischerweise Sammelwerksbeiträge und unvollständige
+    Angaben) läuft die bisherige Chunk-Extraktion weiter — aber nur für sie,
+    und sie landen wieder an ihrer ursprünglichen Stelle, damit die Reihenfolge
+    im Bericht die des Dokuments bleibt.
+    """
+    parsed = parse_bibliography(text)
+    if len(parsed) < MIN_ENTRIES:
+        log.info(
+            "extract_references: deterministic parse yielded %d entries — too "
+            "few, using the LLM extractor for everything", len(parsed),
+        )
+        return None
+
+    by_index: dict[int, list[Reference]] = {}
+    open_entries: list[tuple[int, str]] = []
+    for i, entry in enumerate(parsed):
+        if entry.needs_llm:
+            open_entries.append((i, entry.raw_text))
+        else:
+            by_index[i] = [reference_from_parsed(entry)]
+            count_event("gate:extract")
+
+    errors: list[str] = []
+    orphans: list[Reference] = []
+    if open_entries:
+        chunks = chunk_entries(
+            [text for _, text in open_entries], config.EXTRACT_CHUNK_CHARS
+        )
+        sem = asyncio.Semaphore(config.VERIFY_CONCURRENCY)
+        outcomes = await asyncio.gather(*(_extract_chunk(c, sem) for c in chunks))
+        errors = [err for _, err in outcomes if err]
+        # Zurückgeordnet wird über den Rohtext, nicht über die Position:
+        # `chunk_entries` nummeriert die *offenen* Einträge neu, und ein
+        # geklebter Eintrag kann zwei Referenzen ergeben.
+        global_of = {text: index for index, text in open_entries}
+        for chunk_refs, _ in outcomes:
+            for ref in chunk_refs:
+                index = global_of.get(ref.raw_text)
+                if index is None:
+                    orphans.append(ref)
+                else:
+                    by_index.setdefault(index, []).append(ref)
+
+    # Ein Eintrag, den auch das Modell nicht zerlegen konnte, geht nicht
+    # verloren: er wandert als Rohtext weiter und wird später als
+    # 'übersprungen' berichtet.
+    resolved: list[Reference] = []
+    for i, entry in enumerate(parsed):
+        resolved.extend(by_index.get(i) or [Reference(raw_text=entry.raw_text)])
+    resolved.extend(orphans)
+    log.info(
+        "extract_references: %d Einträge deterministisch, %d über das LLM "
+        "(Stil: %s)",
+        len(parsed) - len(open_entries), len(open_entries),
+        parsed[0].style if parsed else "-",
+    )
+    return resolved, errors
+
+
 async def extract_references(state: GraphState) -> dict:
+    if config.DETERMINISTIC_EXTRACT:
+        outcome = await _extract_deterministic(state["literature_text"])
+        if outcome is not None:
+            refs, errors = outcome
+            return _extraction_result(refs, errors)
+
     entries = split_entries(state["literature_text"])
     errors: list[str] = []
     if entries:
@@ -171,6 +296,10 @@ async def extract_references(state: GraphState) -> dict:
         refs = await llm_json_call(
             EXTRACT_SYSTEM_PROMPT, user, _REFERENCES_ADAPTER, label="extract"
         )
+    return _extraction_result(refs, errors)
+
+
+def _extraction_result(refs: list[Reference], errors: list[str]) -> dict:
     by_route = {"doi": 0, "url": 0, "title": 0, "other": 0}
     for r in refs:
         if r.doi:
@@ -415,17 +544,40 @@ async def classify_result(state: GraphState) -> dict:
         )
         return _advance_with(state, result)
 
-    if config.DETERMINISTIC_VERIFY and not pending.discrepancies:
-        verdict = verify_match(
-            ref.model_dump(),
-            pending.found_metadata,
-            threshold=config.VERIFY_MATCH_RATIO,
-        )
+    # Zwei Stärken desselben Gates, je nachdem wie der Nachweis gefunden wurde.
+    # DOI und zitierte Adresse benennen die Quelle selbst — dort ist die
+    # Identität geklärt, bevor verglichen wird, und dünne Metadaten (CrossRef
+    # führt bei Konferenzbeiträgen oft nur den Erstautor) sind ein Hinweis,
+    # kein Ablehnungsgrund. Ein Suchtreffer aus der Titelsuche muss dagegen
+    # erst beweisen, dass er überhaupt die zitierte Quelle ist.
+    # Die Lockerung gilt nur, solange überhaupt etwas zu vergleichen da ist:
+    # bei einem einzigen Signalfeld (nackte og:title-Seite) bleibt es beim
+    # LLM und der nachgelagerten Dünn-Metadaten-Sicherung weiter unten.
+    identified = (
+        pending.workflow in ("doi", "url")
+        and _count_signal_fields(pending.found_metadata) >= 2
+    )
+    if config.DETERMINISTIC_VERIFY and (identified or not pending.discrepancies):
+        if identified:
+            verdict = verify_identified_match(
+                ref.model_dump(),
+                pending.found_metadata,
+                threshold=config.VERIFY_MATCH_RATIO,
+                source="den DOI" if pending.workflow == "doi" else "die zitierte Adresse",
+            )
+        else:
+            verdict = verify_match(
+                ref.model_dump(),
+                pending.found_metadata,
+                threshold=config.VERIFY_MATCH_RATIO,
+            )
         if verdict is not None:
             count_event("gate:classify")
             trace.append(
                 "Klassifikator: deterministische Übereinstimmung "
-                "(Titel + Jahr + alle Autoren) — LLM-Vergleich übersprungen."
+                + ("(Titel, Quelle über Identifier belegt)" if identified
+                   else "(Titel + Jahr + alle Autoren)")
+                + " — LLM-Vergleich übersprungen."
             )
             # Detail-field differences (volume, pages) never overturn the
             # verdict: the source demonstrably exists, which is the question

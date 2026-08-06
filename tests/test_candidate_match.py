@@ -15,6 +15,7 @@ from services.candidate_match import (
     pick_unambiguous,
     surname,
     title_ratio,
+    verify_identified_match,
     verify_match,
 )
 
@@ -411,3 +412,64 @@ def test_verify_match_reasoning_is_german_and_names_the_evidence():
     assert verdict is not None
     assert "Deterministisch" in verdict.reasoning
     assert "2017" in verdict.reasoning
+
+
+# ---------------------------------------------------------------------------
+# verify_identified_match — der Nachweis kam über den DOI, die Identität steht
+# fest; abweichende Nebenangaben sind Hinweise, keine Ablehnungsgründe
+# ---------------------------------------------------------------------------
+
+def test_identified_match_accepts_a_record_without_authors():
+    """Realfall Bishop 2007: CrossRef führt zu diesem DOI keinen Autor. Über
+    den DOI ist die Quelle trotzdem eindeutig belegt."""
+    verdict = verify_identified_match(
+        _ref(title="Pattern Recognition and Machine Learning", year=2007,
+             authors=["Bishop, C. M."]),
+        {"title": "Pattern Recognition and Machine Learning", "year": 2007,
+         "authors": []},
+        threshold=0.92,
+    )
+    assert verdict is not None
+    assert any("Autoren" in note for note in verdict.notes)
+
+
+def test_identified_match_notes_a_truncated_author_list():
+    verdict = verify_identified_match(
+        _ref(title="Titel", year=2023, authors=["Alhassan, I.", "Sammon, D."]),
+        {"title": "Titel", "year": 2023, "authors": ["Ibrahim Alhassan"]},
+        threshold=0.92,
+    )
+    assert verdict is not None
+    assert any("Autoren" in note for note in verdict.notes)
+
+
+def test_identified_match_notes_a_differing_year():
+    verdict = verify_identified_match(
+        _ref(title="Real-time linked dataspaces", year=2019, authors=["Curry, E."]),
+        {"title": "Real-time Linked Dataspaces", "year": 2020,
+         "authors": ["Curry, Edward"]},
+        threshold=0.92,
+    )
+    assert verdict is not None
+    assert "Jahr: Dokument 2019, Nachweis 2020" in verdict.notes
+
+
+def test_identified_match_still_refuses_a_different_title():
+    """Weicht der Titel ab, zeigt der DOI auf etwas anderes als das Zitat —
+    genau der Fall, den ein Modell ansehen soll."""
+    assert verify_identified_match(
+        _ref(title="Data Sharing Fundamentals: Characteristics and Definition",
+             year=2023, authors=["Jussen, I."]),
+        {"title": "Ein völlig anderes Werk", "year": 2023,
+         "authors": ["Jussen, Ilka"]},
+        threshold=0.92,
+    ) is None
+
+
+def test_identified_match_has_no_notes_when_everything_agrees():
+    verdict = verify_identified_match(
+        _ref(title="Titel", year=2019, authors=["Abel, A."]),
+        {"title": "Titel", "year": 2019, "authors": ["Abel, Anna"]},
+        threshold=0.92,
+    )
+    assert verdict is not None and verdict.notes == []

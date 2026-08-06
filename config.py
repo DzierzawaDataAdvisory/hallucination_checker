@@ -53,6 +53,23 @@ DETERMINISTIC_PICK = os.environ.get("DETERMINISTIC_PICK", "1").lower() in ("1", 
 PICK_MATCH_RATIO = float(os.environ.get("PICK_MATCH_RATIO", "0.92"))
 PICK_MATCH_MARGIN = float(os.environ.get("PICK_MATCH_MARGIN", "0.05"))
 
+# Parse the bibliography with the deterministic entry parser
+# (services/entry_parser.py) instead of asking the LLM. Only entries the
+# patterns cannot settle (`needs_llm`) still go to the model. Measured on two
+# real theses (2026-08-06): 117 of 127 and 67 of 75 entries needed no call.
+# Set 0 for the old behaviour — every entry through the LLM extractor.
+DETERMINISTIC_EXTRACT = os.environ.get("DETERMINISTIC_EXTRACT", "1").lower() in ("1", "true", "yes", "on")
+
+# Locate the bibliography of a .pdf via its table of contents (page range)
+# instead of the heading/citation-pattern scan. Falls back to the scan when no
+# usable table of contents is found. Ignored for .docx (no page numbers).
+BIBLIOGRAPHY_VIA_TOC = os.environ.get("BIBLIOGRAPHY_VIA_TOC", "1").lower() in ("1", "true", "yes", "on")
+
+# Retry a DOI or host name that the PDF's hyphenation broke
+# ("10.1007/s12525021-00475-2", "dbs.unileipzig.de") with one hyphen inserted.
+# Costs extra requests only on a failed lookup; set 0 to skip the probing.
+REPAIR_IDENTIFIERS = os.environ.get("REPAIR_IDENTIFIERS", "1").lower() in ("1", "true", "yes", "on")
+
 # Title similarity DETERMINISTIC_VERIFY demands before it will call a hit
 # verified without asking the LLM. Same value as the pick gate, but a separate
 # knob: the two decisions differ in what a wrong answer costs (a wrong pick is
@@ -136,6 +153,9 @@ def run_config_snapshot() -> dict:
         "extract_chunk_chars": EXTRACT_CHUNK_CHARS,
         "deterministic_verify": DETERMINISTIC_VERIFY,
         "deterministic_pick": DETERMINISTIC_PICK,
+        "deterministic_extract": DETERMINISTIC_EXTRACT,
+        "bibliography_via_toc": BIBLIOGRAPHY_VIA_TOC,
+        "repair_identifiers": REPAIR_IDENTIFIERS,
         "pick_match_ratio": PICK_MATCH_RATIO,
         "pick_match_margin": PICK_MATCH_MARGIN,
         "verify_match_ratio": VERIFY_MATCH_RATIO,
